@@ -71,11 +71,23 @@ export function checkTransport(t: Transport): Transport {
   return t;
 }
 
+/**
+ * The environment for a local command: without SSH_CONNECTION and SSH_CLIENT. When
+ * `courier serve` itself runs in an SSH session, those would make `courier exchange` on
+ * this machine take the command for an SSH login and leave out its COURIER_HOME.
+ */
+export function commandEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const { SSH_CONNECTION: _c, SSH_CLIENT: _l, ...rest } = env;
+  return rest;
+}
+
 export function transportCall(t: Transport, opts: SpawnOptions = {}): Call {
   checkTransport(t);
-  return t.kind === "ssh"
-    ? (payload) => spawnJson("ssh", sshArgs(t.config, t.host), payload, opts)
-    : (payload) => spawnJson(t.argv[0]!, t.argv.slice(1), payload, opts);
+  if (t.kind === "ssh")
+    return (payload) =>
+      spawnJson("ssh", sshArgs(t.config, t.host), payload, opts);
+  const local = { ...opts, env: commandEnv(opts.env ?? process.env) };
+  return (payload) => spawnJson(t.argv[0]!, t.argv.slice(1), payload, local);
 }
 
 /** Runs `ssh <argv>` and returns its stdout; for `ssh -G`, which reads the config only. */

@@ -49,7 +49,15 @@ programs that run as your own user on the same machine: refer to
   one time, when you add the agent. A removed agent's token stops at once.
 - **Between machines:** One dedicated SSH key per pairing, allowed on machine B only with a
   forced command and `restrict`. The forced command is `courier exchange --pair <id>`: the key
-  can make that one pairing and exchange for it, and nothing else. `courier exchange` ignores
+  can make that one pairing and exchange for it, and nothing else. It starts with
+  `/usr/bin/env -i HOME=<home>`, so variables that sshd lets the client send (`AcceptEnv`)
+  or adds from `~/.ssh/environment` (`PermitUserEnvironment`), such as `NODE_OPTIONS` or
+  `COURIER_HOME`, do not reach `node`. The login shell that sshd starts the line with still
+  sees them, so keep `AcceptEnv` at its default (`LANG LC_*` on macOS). Under SSH without
+  `env -i` (a line made by v2026.11.11 or earlier), `courier exchange` takes neither
+  `COURIER_HOME` nor `HOME` from the environment and uses the default data directory under the
+  account's home, but `NODE_OPTIONS` still reaches `node`: replace such a line with the one
+  from `courier status`. `courier exchange` ignores
   `SSH_ORIGINAL_COMMAND`, refuses any other arguments, reads at most 256 KB of JSON within 20
   seconds and writes one JSON answer. When it fails, it prints one fixed line, never a path, a
   name or a reason, and normally it changes no state. One exception: the state file was

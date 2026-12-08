@@ -133,7 +133,7 @@ The command shows the code and the line for `authorized_keys`, for example:
 ```text
 Pairing code: ABCD-EFGH-IJKL-MNOP-QRST
 ...
-  command="/usr/local/bin/node /home/you/agent-courier/bin/courier.js exchange --pair 6f1c2b9e-0b7a-4c55-9d3e-2a8f4c1e7b10",restrict <public key of machine-a>
+  command="/usr/bin/env -i HOME=/home/you /usr/local/bin/node /home/you/agent-courier/bin/courier.js exchange --pair 6f1c2b9e-0b7a-4c55-9d3e-2a8f4c1e7b10",restrict <public key of machine-a>
 ```
 
 - The code works one time, for 10 minutes. Five wrong codes cancel it. A machine can make 10
@@ -150,7 +150,12 @@ Add the printed line to `~/.ssh/authorized_keys` on machine B. Replace
 starts with `ssh-ed25519`).
 
 - The line has absolute paths for `node` and for the checkout, as `courier pair` found them.
-  If `COURIER_HOME` is set, the line starts with `/usr/bin/env COURIER_HOME=...`.
+- `/usr/bin/env -i` starts the command with an empty environment and sets only `HOME` (and
+  `COURIER_HOME`, if it is set when you run `pair`). Variables that sshd lets the client send
+  (`AcceptEnv`) or adds from `~/.ssh/environment` (`PermitUserEnvironment`), such as
+  `NODE_OPTIONS`, do not reach `node`. Keep `AcceptEnv` at its default (`LANG LC_*` on
+  macOS): sshd starts the line with your login shell, and that shell still sees what the
+  client sent before `env -i` runs.
 - `restrict` turns off port forwarding, agent forwarding, X11 forwarding and the terminal.
 - With this key, `courier exchange --pair <id>` is the only program that SSH runs. It ignores
   `SSH_ORIGINAL_COMMAND` and answers only for that pairing. Another paired machine cannot use
@@ -282,7 +287,7 @@ COURIER_HOME=~/.config/agent-courier-b courier init --name machine-b --port 4780
 COURIER_HOME=~/.config/agent-courier-b courier pair --name machine-a
 
 COURIER_HOME=~/.config/agent-courier-a courier join ABCD-EFGH-IJKL-MNOP-QRST --name machine-b \
-  --command '["/usr/bin/env","COURIER_HOME=/Users/you/.config/agent-courier-b","/path/to/node","/path/to/agent-courier/bin/courier.js","exchange","--pair","<id>"]'
+  --command '["/usr/bin/env","-i","HOME=/Users/you","COURIER_HOME=/Users/you/.config/agent-courier-b","/path/to/node","/path/to/agent-courier/bin/courier.js","exchange","--pair","<id>"]'
 
 COURIER_HOME=~/.config/agent-courier-a courier enable machine-b
 COURIER_HOME=~/.config/agent-courier-b courier enable machine-a
@@ -331,6 +336,13 @@ The line in `authorized_keys` holds the absolute paths of `node` and of the chec
 upgrade Node (with nvm, Homebrew or mise the path changes) or move the checkout, take the new
 line from `courier status` on machine B and replace the old one in `~/.ssh/authorized_keys`.
 
+Lines made by v2026.11.11 and earlier start without `/usr/bin/env -i`. Replace them the same
+way, with the line from `courier status` on machine B: only the new line keeps variables such
+as `NODE_OPTIONS` away from `node`. Until then, an old line still exchanges with the default
+data directory. With a `COURIER_HOME` in an old line, the exchange fails until you replace
+it: under SSH without `env -i`, `courier exchange` takes neither `COURIER_HOME` nor `HOME`
+from the environment, because the client may have set them.
+
 With two instances on one machine (see [On one machine](#on-one-machine)), the paths are kept
 in the pairing on A, and no command changes them. `courier status` on A then shows
 `last error: exited with 127` (or `with 1`). Pair again: run `courier revoke machine-b` on A
@@ -347,7 +359,7 @@ both again. Messages that waited for the old pairing do not go.
 | `the port is in use: is courier serve already running?`                                         | Another process uses the port. Stop the other `courier serve` or free the port. The port is set once by `courier init`: running `init` again does not change it, and no command changes it. To use another port, start over in a new data directory (`COURIER_HOME`), which means pairing and adding agents again |
 | `status` shows `last error: exited with 255`                                                    | ssh failed. Run the test in [step 5](#5-allow-the-key-on-machine-b-with-its-forced-command) and read the ssh message                                                                                                                                                                                              |
 | `status` shows `last error: exited with` another number, such as 127 or 1                       | The forced command could not start: a wrong path in `authorized_keys`. 127 usually means the `node` path is wrong (for example after a Node upgrade), 1 the checkout path. Take the current line from `courier status` on machine B                                                                               |
-| `status` shows `last error: the other machine could not answer`                                 | The forced command ran and answered with an error: wrong `--pair` id in `authorized_keys` (after pairing again, use the new line), no state on machine B, or a different `COURIER_HOME`                                                                                                                           |
+| `status` shows `last error: the other machine could not answer`                                 | The forced command ran and answered with an error: wrong `--pair` id in `authorized_keys` (after pairing again, use the new line), no state on machine B, a different `COURIER_HOME`, or an old line with `COURIER_HOME` but without `/usr/bin/env -i` (see [Update](#update))                                    |
 | `status` shows `last error: timed out`                                                          | Machine B did not answer in 30 seconds. Look at the network and at `sshd` on machine B                                                                                                                                                                                                                            |
 | `status` shows `the other machine no longer has this pairing: pair again`                       | Machine B revoked or paired again. Make a new code on machine B and join again                                                                                                                                                                                                                                    |
 | The agent gets `Refused: the pairing with ... is not on at both ends now`                       | Enable on both machines, and wait for one exchange (up to 20 seconds)                                                                                                                                                                                                                                             |

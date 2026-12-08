@@ -1,6 +1,9 @@
 // `courier exchange --pair <id>`: the answering side, run only by the forced command of
 // the other machine's dedicated SSH key, one key per pairing:
-//   command="/abs/node /abs/agent-courier/bin/courier.js exchange --pair <id>",restrict ssh-ed25519 ...
+//   command="/usr/bin/env -i HOME=/abs/home /abs/node /abs/agent-courier/bin/courier.js exchange --pair <id>",restrict ssh-ed25519 ...
+// `env -i` drops the environment that the SSH client could send. A line made before that
+// (still with SSH_CONNECTION or SSH_CLIENT set) gets the default data directory under the
+// account's home from the user database: an inherited COURIER_HOME or HOME is not used.
 // It reads one exchange (JSON, at most 256 KB, within 20 s) from stdin, answers it for
 // that pairing only, from this machine's state under the lock, and writes the answer to
 // stdout. It never reads SSH_ORIGINAL_COMMAND, so the key runs nothing else. Any failure

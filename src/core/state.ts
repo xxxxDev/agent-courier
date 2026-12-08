@@ -3,7 +3,7 @@
 // it whole; nothing is kept only in a process except open approvals and unknown outcomes.
 
 import { existsSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import {
   CommitUnknownError,
@@ -160,6 +160,21 @@ export class NotInitializedError extends StateError {}
 export function dataDir(env: NodeJS.ProcessEnv = process.env): string {
   const own = env.COURIER_HOME;
   return own ? resolve(own) : join(homedir(), ".config", "agent-courier");
+}
+
+/**
+ * The data directory for `courier exchange`. Started by an authorized_keys line with
+ * `env -i`, the environment holds only what that line sets. Still under SSH (a line without
+ * `env -i`), the environment may come from the SSH client, so COURIER_HOME and HOME are not
+ * taken from it: the default directory under the account's home is used.
+ */
+export function exchangeDataDir(
+  env: NodeJS.ProcessEnv = process.env,
+  home: () => string = () => userInfo().homedir,
+): string {
+  if (env.SSH_CONNECTION !== undefined || env.SSH_CLIENT !== undefined)
+    return join(home(), ".config", "agent-courier");
+  return dataDir(env);
 }
 
 export function blankState(name: string, port: number): State {

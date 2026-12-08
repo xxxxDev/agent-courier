@@ -1,7 +1,7 @@
 // The `courier` command.
 
 import { CourierError } from "../core/errors.ts";
-import { dataDir, StateError, Store } from "../core/state.ts";
+import { dataDir, exchangeDataDir, StateError, Store } from "../core/state.ts";
 import { UnsafeFileError } from "../core/files.ts";
 import { LockTimeoutError } from "../core/lock.ts";
 import { startService } from "../service/serve.ts";
@@ -53,7 +53,6 @@ export async function main(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<number> {
   const [command, ...rest] = argv;
-  const store = new Store(dataDir(env));
   // The forced command answers before anything else is looked at, and only with JSON.
   // Its only form is `exchange --pair <id>`; anything else fails without reading stdin.
   if (command === "exchange") {
@@ -61,10 +60,16 @@ export async function main(
       process.stdout.write(FAILED);
       return 2;
     }
-    return runExchange(store, process.stdin, process.stdout, {
-      pairId: rest[1]!,
-    });
+    return runExchange(
+      new Store(exchangeDataDir(env)),
+      process.stdin,
+      process.stdout,
+      {
+        pairId: rest[1]!,
+      },
+    );
   }
+  const store = new Store(dataDir(env));
   const ctx: cmd.Ctx = { store, out: (l) => console.log(l) };
   try {
     switch (command) {

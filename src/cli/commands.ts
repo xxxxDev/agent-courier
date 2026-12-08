@@ -1,6 +1,7 @@
 // The CLI commands. Each one changes the state file under the lock, so they work whether
 // or not `courier serve` runs; the service picks the change up on its next exchange.
 
+import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -60,21 +61,23 @@ export function authorizedKeysLine(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
   const bin = fileURLToPath(new URL("../../bin/courier.js", import.meta.url));
+  // `env -i` starts the command with an empty environment, so nothing that sshd let the
+  // client send (AcceptEnv) or added from ~/.ssh/environment, such as NODE_OPTIONS or
+  // COURIER_HOME, reaches node. HOME is set again: the default data directory is under it.
   const words = [
-    ...(env.COURIER_HOME
-      ? ["/usr/bin/env", `COURIER_HOME=${resolve(env.COURIER_HOME)}`]
-      : []),
+    "/usr/bin/env",
+    "-i",
+    `HOME=${homedir()}`,
+    ...(env.COURIER_HOME ? [`COURIER_HOME=${resolve(env.COURIER_HOME)}`] : []),
     process.execPath,
     bin,
     "exchange",
     "--pair",
     pairId,
   ];
-  const command = words
-    .map(shellWord)
-    .join(" ")
-    .replaceAll("\\", "\\\\")
-    .replaceAll('"', '\\"');
+  // sshd takes back only `\"` inside command="…"; any other backslash reaches the shell
+  // as written, so only the double quotes are escaped.
+  const command = words.map(shellWord).join(" ").replaceAll('"', '\\"');
   return `command="${command}",restrict <public key of ${label}>`;
 }
 
