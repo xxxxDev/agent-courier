@@ -1,7 +1,7 @@
 # Design
 
 This document keeps the design decisions of agent-courier, the exchange protocol and the state
-file. It describes release 2026.11.11.
+file. It describes release 2026.12.10.
 
 ## Scope
 

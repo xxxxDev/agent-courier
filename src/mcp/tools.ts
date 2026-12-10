@@ -409,7 +409,7 @@ export function buildServer(
   canAsk = true,
 ): McpServer {
   const server = new McpServer(
-    { name: "agent-courier", version: "2026.11.11" },
+    { name: "agent-courier", version: "2026.12.10" },
     { instructions: INSTRUCTIONS },
   );
   if (!canAsk) cannotAsk.add(server);

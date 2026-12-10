@@ -10,7 +10,7 @@ import { FAILED, runExchange } from "./exchange.ts";
 import { UUID } from "../core/ids.ts";
 import { UsageError } from "./args.ts";
 
-export const VERSION = "2026.11.11";
+export const VERSION = "2026.12.10";
 
 export const HELP = `courier ${VERSION}: messages between AI agent sessions on your own machines, over SSH
 
