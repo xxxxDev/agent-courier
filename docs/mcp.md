@@ -259,7 +259,7 @@ that the call gets `Not found`, which does not tell whether the message arrived.
 
 Result: one message, or `{ "messages": [...] }`. Each has `message_id`, `to`, `kind`,
 `status`, `at`, and when settled `result_at` and maybe `reason`. `peer_status` only reads: a
-message that has waited 24 hours (and is not out on a lease) shows as `expired`, and the
+message that has waited more than 24 hours (and is not out on a lease) shows as `expired`, and the
 service's cleanup writes that (`courier status` counts it the same way). Its `result_at` is
 when it expired (24 hours after `at`, or the end of a lease that ran past them), the same
 before and after the cleanup writes it.
@@ -270,7 +270,7 @@ before and after the cleanup writes it.
 | `in-flight` | It was handed to the other machine, then the pairing was paused or revoked, the allow or the agent was removed, or agent-courier was updated from 2026.12.10 or earlier. It will not go again; it may have arrived. A later receipt still changes it to `delivered` or `refused`                                                                                                                |
 | `delivered` | The other machine put it in the agent's inbox                                                                                                                                                                                                                                                                                                                                                   |
 | `refused`   | The other machine refused it for good (`reason` says why)                                                                                                                                                                                                                                                                                                                                       |
-| `expired`   | It waited 24 hours. `reason` says which: `not taken within 24 hours` (never handed over), or `not confirmed within 24 hours; it may have arrived` (handed over, but no receipt came back). In the second case, do not resend without checking with the other side; a receipt that comes later still changes it to `delivered` or `refused`, while the message is kept (7 days after it expired) |
+| `expired`   | It waited over 24 hours. Check `reason`: `not taken within 24 hours` (never handed over), or `not confirmed within 24 hours; it may have arrived` (handed over, but no receipt came back). In the second case, do not resend without checking with the other side; a receipt that comes later still changes it to `delivered` or `refused`, while the message is kept (7 days after it expired) |
 | `unsent`    | It will not go, and it was never handed over: the pairing was paused or revoked, the allow or the agent was removed, or agent-courier was updated from 2026.12.10 or earlier                                                                                                                                                                                                                    |
 
 A `reason` from the other machine always starts with `the other machine`. The other machine

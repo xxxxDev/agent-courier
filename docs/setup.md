@@ -406,7 +406,9 @@ was updated while the other still ran the older release, see
 
 Then, on each machine:
 
-6. Update (`git pull && npm ci`), then `courier status`: it lists what to do for each agent.
+6. Update (`git pull && npm ci`), then `courier status`: it lists what to do for each agent. If it
+   says there is no state, stop: check that this is the original data directory and that its
+   state file is there, and do not run `courier init`.
 7. For each agent, `courier agent token <name>` prints a new `claude mcp add` line; the old
    token no longer works. Remove the old server from the client (for example
    `claude mcp remove courier`) and add it with the new line. For Codex CLI and Antigravity
@@ -416,7 +418,10 @@ Then, on each machine:
    Skip it for a name whose agent you removed and made again, if the messages were for the
    earlier one: adopting goes by the name and cannot be undone.
 9. Start `courier serve`. When both machines are updated, `courier enable <the other machine>`
-   on both.
+   on both. An agent's first send to a peer it knew before the update may ask for your
+   approval once, also with auto-approve on. A client that cannot ask, such as Codex CLI, gets
+   a refusal that says so: run `courier auto-approve <name> on` again, also when it is on
+   already (see [mcp.md](mcp.md#auto-approve)).
 
 Pairings, allow lists and auto-approve stay. Do not go back to 2026.12.10 or earlier
 afterwards: that release shows every message by name again, also the ones not adopted, and
