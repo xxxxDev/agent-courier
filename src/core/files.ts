@@ -61,38 +61,88 @@ export function readPrivate(file: string): string | null {
 }
 
 /**
- * Writes the file whole, 0600. A failure before the rename leaves the old content and
- * throws the error as it is; a failure after it (the directory sync) throws
- * CommitUnknownError, as the new content is in place but may not survive a crash.
+ * Writes all of buf: a write may take fewer bytes than offered, so it goes on from where the
+ * last one stopped. A write that takes nothing while bytes remain is an error.
+ */
+function writeAll(fd: number, buf: Uint8Array): void {
+  let off = 0;
+  while (off < buf.length) {
+    const n = writeSync(fd, buf, off, buf.length - off);
+    if (!(n > 0))
+      throw Object.assign(
+        new Error(`short write: ${off} of ${buf.length} bytes written`),
+        { code: "EIO" },
+      );
+    off += n;
+  }
+}
+
+/**
+ * Writes the file whole, 0600. A failure before the rename (a short or failed write, sync
+ * or close) leaves the old content and throws the error as it is; a failure after it (the
+ * directory sync) throws CommitUnknownError, as the new content is in place but may not
+ * survive a crash.
  */
 export function writePrivate(file: string, content: string): void {
   const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
   const fd = openSync(tmp, "wx", 0o600);
+  // The first failure is the one reported; a later one in cleaning up is only a warning.
+  let failed: { err: unknown } | undefined;
   try {
-    writeSync(fd, content);
+    writeAll(fd, Buffer.from(content, "utf8"));
     fsyncSync(fd);
   } catch (err) {
-    closeSync(fd);
-    rmSync(tmp, { force: true });
-    throw err;
+    failed = { err };
   }
-  closeSync(fd);
+  try {
+    closeSync(fd);
+  } catch (err) {
+    if (failed) warn("closing the temporary file", err);
+    else failed = { err };
+  }
+  if (failed) {
+    quietly("removing the temporary file", () => rmSync(tmp, { force: true }));
+    throw failed.err;
+  }
   try {
     renameSync(tmp, file);
   } catch (err) {
-    rmSync(tmp, { force: true });
+    quietly("removing the temporary file", () => rmSync(tmp, { force: true }));
     throw err;
   }
+  let unsynced: unknown;
+  let dfd: number | undefined;
   try {
-    const dfd = openSync(dirname(file), "r");
-    try {
-      fsyncSync(dfd);
-    } finally {
-      closeSync(dfd);
-    }
+    dfd = openSync(dirname(file), "r");
+    fsyncSync(dfd);
   } catch (err) {
+    unsynced = err;
+  }
+  if (dfd !== undefined)
+    try {
+      closeSync(dfd);
+    } catch (err) {
+      if (unsynced === undefined) unsynced = err;
+      else warn("closing the directory", err);
+    }
+  if (unsynced !== undefined)
     throw new CommitUnknownError(
-      `${file} was written but not synced: ${(err as Error).message}`,
+      `${file} was written but not synced: ${(unsynced as Error).message}`,
     );
+}
+
+/** A failure that must not hide the outcome it follows: reported as a process warning. */
+export function warn(what: string, err: unknown): void {
+  process.emitWarning(
+    `agent-courier: ${what} failed: ${(err as Error)?.message ?? String(err)}`,
+  );
+}
+
+/** Runs a cleanup step; a failure becomes a warning. */
+export function quietly(what: string, f: () => void): void {
+  try {
+    f();
+  } catch (err) {
+    warn(what, err);
   }
 }
