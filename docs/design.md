@@ -1,7 +1,7 @@
 # Design
 
 This document keeps the design decisions of agent-courier, the exchange protocol and the state
-file. It describes release 2026.12.10.
+file. It describes the code after release 2026.12.10, with the changes not yet released.
 
 ## Scope
 
@@ -29,7 +29,7 @@ Not in this release:
 | Approval layout   | The message is a header of at most 4 lines (recipient, sender, size, loop warning); the whole quoted text and the lapse note are the description of the Send field                                                                                                                      | Claude Code shows the first 4 lines of a message and folds the rest, but shows a field description in full (seen with 2.1.295 and 2.1.311)                                |
 | Loop limit        | 12 messages back and forth without a person's approval. An approval starts the count again                                                                                                                                                                                              | Two auto-approved agents can otherwise answer each other without end. With approvals on, each message is a person's decision                                              |
 | Replies           | An explicit `peer_reply` tool, one reply per message, with the same approval as a send                                                                                                                                                                                                  | The service cannot see the agent's final answer to the user, so the agent names what it answers                                                                           |
-| State             | One JSON file per machine, changed under a file lock, written whole (temporary file and rename). The lock file holds an owner token; only the owner removes it, and a stale lock is taken over by an atomic rename and a check                                                          | The service, the CLI and the forced command are separate processes. A lock held for milliseconds is simpler than a database or a local admin API                          |
+| State             | One JSON file per machine, changed under a lock, written whole (temporary file and rename). On macOS a system file lock (O_EXLOCK) that ends with the process; then a lock file with an owner token, taken over only when its holder is certainly gone                                  | The service, the CLI and the forced command are separate processes. A lock held for milliseconds is simpler than a database or a local admin API                          |
 | Forced command    | `courier exchange --pair <id>` answers from the state file itself, for the one pairing its key was set up for. `courier pair` fixes the id and prints the `authorized_keys` line                                                                                                        | It needs no running service and no local key to reach one. The pairing comes from the key, not from the request, so one paired machine cannot act for another             |
 | SSH options       | ssh gets identity, control-socket, forwarding and remote-command options over the config file, and the fixed remote command `exchange`                                                                                                                                                  | A key added without its forced command then runs a failing word, not a login shell that reads the request as a script                                                     |
 | Roles             | Per pairing: the machine that ran `join` calls, the other answers                                                                                                                                                                                                                       | A machine can call one machine and answer another                                                                                                                         |
@@ -94,8 +94,17 @@ The envelope (version 1):
 - **Receipts.** `acks` settles a message as `delivered`. `refused` without `retry` settles it
   as `refused`. With `retry`, it stays `queued` with the reason and goes again. A refusal
   carries a fixed code (`src/core/reasons.ts`): `not-open`, `bad-text`, `not-a-reply`,
-  `already-answered`, `hourly`, `unread`, `loop`, `too-large`, `format`, `wrong-pairing`,
-  `not-on` or `too-old`.
+  `already-answered`, `not-yet`, `hourly`, `unread`, `loop`, `too-large`, `format`,
+  `wrong-pairing`, `not-on` or `too-old`. Only `not-on`, `not-yet`, `hourly`, `unread` and
+  `loop` come with `retry`; the others are for good. `not-yet` is a reply to a message from
+  before an update there that is not adopted yet (see
+  [Which agent sent a message](#which-agent-sent-a-message)).
+- **Pause.** A pairing paused at one end carries no new items: that end collects none and
+  refuses the other's for now (`not-on`). Receipts and the state still go both ways as long
+  as the calling machine's service runs, so an item that this end handed over before its pause
+  can still be taken by the other end while that end is not paused, and a late receipt still
+  settles an `in-flight` message. Stopping `courier serve` on the answering machine stops no
+  exchange: the caller runs `courier exchange` there over SSH.
 - **Leases.** A collected item is not collected again for 2 minutes. A failed call releases
   it at once. If an answer is lost, the item goes again after its lease.
 - **Repeats.** The receiving machine keeps each item id it took for 7 days, per pairing. A
@@ -107,6 +116,9 @@ The envelope (version 1):
 - **Unknown pairing.** If the answering machine does not have the pairing (or the machine id
   does not match), it answers `{ "v": 1, "unknownPair": true }`. The caller then settles what
   waited as `unsent` (or `in-flight` if it was handed over before) and shows "pair again".
+  A caller that revoked the pairing itself makes no more calls for it, so the answering
+  machine gets no such answer: what waits there stays queued until it expires, until the
+  pairing is paused or revoked there too, or until that machine is updated.
 - **Pairing request.** `{ "v": 1, "pair": { "code", "machineId", "name" } }` goes over the same
   transport. The answer is `{ "v": 1, "pair": { "ok": true, "pairId", "machineId", "name" } }`
   or `{ "v": 1, "pair": { "ok": false, "reason" } }`.
@@ -140,25 +152,93 @@ peer_send ─▶ queued ─┬─▶ delivered        (the other machine took it
 ```
 
 On the receiving machine, the message waits unread in the agent's inbox until `peer_inbox`
-gives it out. Read messages stay for 7 days (at most 200 per agent), for `peer_reply` and for
-the cursor.
+gives it out. Read messages stay until 7 days after they arrived (at most 200 per agent), for
+`peer_reply` and for the cursor. The cleanup runs with each exchange and, in `courier serve`,
+every hour; see [Security](security.md#conditions-of-the-design) for each kind of record.
 
 ## The state file
 
 `state.json` has these fields:
 
-| Field                  | Contents                                                                                         |
-| ---------------------- | ------------------------------------------------------------------------------------------------ |
-| `v`                    | The file version, 1                                                                              |
-| `machineId`, `name`    | This machine's random id and its name                                                            |
-| `port`                 | The MCP port                                                                                     |
-| `agents`               | Name, token hash, auto-approve, allow list, the last approved message per peer                   |
-| `pairs`                | Pairing id, local name, role, state, the other side's state and directory, transport, last error |
-| `invites`, `inviteLog` | The open pairing code (as a hash) and the times of recent codes                                  |
-| `outbox`, `inbox`      | Messages, with their status, sequence numbers and (inbox) whether they were read                 |
-| `seen`                 | Item ids taken from the other machine, with the time                                             |
-| `ledger`               | Idempotency keys per agent, with a fingerprint of the request and the message id                 |
-| `nextSeq`              | The next sequence number, shared by the inbox and the outbox                                     |
+| Field                  | Contents                                                                                                                                                                                                                                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `v`                    | The file version, 1                                                                                                                                                                                                                                          |
+| `machineId`, `name`    | This machine's random id and its name                                                                                                                                                                                                                        |
+| `port`                 | The MCP port                                                                                                                                                                                                                                                 |
+| `agents`               | Id, name, token hash, auto-approve, allow list, the last approved message per peer, the messages per peer removed by the cleanup that still count toward the loop stop (`carried`), the peers whose next send needs an approval after an update (`askFirst`) |
+| `pairs`                | Pairing id, local name, role, state, the other side's state and directory, transport, last error                                                                                                                                                             |
+| `invites`, `inviteLog` | The open pairing code (as a hash) and the times of recent codes                                                                                                                                                                                              |
+| `outbox`, `inbox`      | Messages, with their status, sequence numbers and the id of the agent that sent it (outbox) or took it (inbox); (outbox) whether it was answered, (inbox) whether it was read                                                                                |
+| `seen`                 | Item ids taken from the other machine, with the time                                                                                                                                                                                                         |
+| `ledger`               | Idempotency keys per agent, with a fingerprint of the request and the message id                                                                                                                                                                             |
+| `nextSeq`              | The next sequence number, shared by the inbox and the outbox                                                                                                                                                                                                 |
+| `replyLinks`           | For sent messages already removed that the other side may still answer: id, agent id, pairing, recipient, until when a reply is taken, whether one was                                                                                                       |
+
+### Which agent sent a message
+
+Each agent has a random `id`, made with it. Each sent message keeps the `id` of the agent that
+sent it, each received message the `id` of the agent it was delivered to, and each
+idempotency key the `id` of the agent that used it. An agent removed and made again under the
+same name is another agent: it does not see, count, get replies to or reuse the keys of the
+old one's messages.
+
+A state file of release 2026.12.10 or earlier has no ids: its messages name only their agent,
+and a name may have been removed and made again in between. Nothing in the file tells such
+agents apart, so the update trusts none of it:
+
+- Every agent gets a new id, and its token stops working. `courier status` and the start of
+  `courier serve` say so; `courier agent token <name>` makes a new token, given to the client
+  again. The name, allow list and auto-approve stay, and so do the pairings.
+- Every message from before the update belongs to no agent: none lists it, reads it, counts
+  it or takes a reply to it. A sent message still queued is settled as `unsent`, or kept
+  `in-flight` if it was handed over (a later receipt still settles it); one already settled
+  keeps its status. A reply already taken marks the message it answers as answered, so no
+  second reply is taken later.
+- An idempotency key used before the update stays used for the rest of its 24 hours, but
+  shows nothing: the same key, with any text, sends nothing and gets no `message_id` or
+  status, also after adopting. Nothing in the old ledger tells whose key it was, so nothing
+  of what it stood for is shown, and a retry across the update cannot send the same message
+  twice.
+- `courier agent adopt <name>`, run by the user, gives the messages from before the update that
+  name that agent to it; from then on they are its own, as before. It goes by the name only:
+  it cannot tell whether they were for this agent or an earlier one of that name, so a user
+  who removed and made again an agent of that name before the update should leave them
+  unadopted. It cannot be undone, and it does not bring back old idempotency keys.
+
+Until adopted, a reply to such a message is refused for now (`not-yet`). A machine still
+on the older release keeps such a reply queued and tries again while it stays queued there and
+the pairing is on at both ends, up to 24 hours after the reply was queued there (not after the
+update; at 24 hours exactly it can still go). Adopting within that time lets it in, if the
+sender is still allowed (otherwise `not-open`, for good) and the message has no answer yet;
+an adopted message that the cleanup removes later leaves a reply link like any other. A
+reply to a message nobody adopts, while that message is still kept here, is never taken: it
+expires there after its 24 hours, with no refusal for good. Pausing or revoking the pairing
+on that machine, or updating it, ends the tries: the reply is settled there as `in-flight`,
+since it was handed over. If the message itself is removed before it is adopted (7 days after
+its outcome, or beyond the latest 200 of that agent name), a reply to it is refused for good
+(`not-a-reply`), also after adopting: no reply link is kept for a message nobody adopted. One
+already answered gets `already-answered`. A reply that the other side
+queued before it updated too is not sent again by itself; if it was handed over, it may have
+arrived. The message it answers stays answered, since a message takes one answer, and
+`peer_reply` says what became of that answer while it is still kept and `unsent`, `expired`,
+`in-flight` or `queued` (see
+[Update from 2026.12.10 or earlier](setup.md#update-from-20261210-or-earlier)). An unread
+received one stays in `state.json` (nobody can read it) until it is adopted or the agent of
+its name is removed; a read or settled one goes with the usual cleanup, 7 days on. Where
+messages from before the update counted toward the loop stop, sent or received, the agent's
+next send to that peer needs a person's approval once, also after adopting (some of them may
+be gone by then); `courier auto-approve <agent> on` also answers it.
+
+A file that an older release wrote to after the update (a downgrade, then the update again)
+is handled item by item: an agent, message or idempotency key that already has an id keeps
+it, and only what the older release added without one is treated as above. An older release
+shows the messages by name again while it runs.
+
+A state file in which an agent has neither an id nor a real token hash, two agents end up
+with the same identity or name, an agent has no name, or an agent has no token hash of its own
+(two agents with the same one, a missing or malformed one, or none while it does not wait for a
+new token after the update) was not written by any release. agent-courier refuses to read it and
+leaves it as it is; restore a backup, or remove the broken agent from the file.
 
 ## Next phases
 

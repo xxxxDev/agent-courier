@@ -46,7 +46,11 @@ programs that run as your own user on the same machine: refer to
 
 - **MCP:** Each agent has its own random bearer token (`cour_` and 32 random bytes). The
   service keeps only its SHA-256 hash and compares hashes in constant time. The token is shown
-  one time, when you add the agent. A removed agent's token stops at once.
+  one time, when you add the agent (`courier agent add`) or give it a new token
+  (`courier agent token`, which stops the old one and keeps the agent and its messages). A
+  removed agent's token stops at once. Each agent's hash is its own: a state file where two
+  agents share one, or an agent has a malformed one, or none while it does not wait for a new
+  token after an update, is refused before any token is checked.
 - **Between machines:** One dedicated SSH key per pairing, allowed on machine B only with a
   forced command and `restrict`. The forced command is `courier exchange --pair <id>`: the key
   can make that one pairing and exchange for it, and nothing else. It starts with
@@ -93,12 +97,12 @@ programs that run as your own user on the same machine: refer to
 
 | Secret                           | Location                                                                      | Mode          | Notes                                                                                                                                                                                                                      |
 | -------------------------------- | ----------------------------------------------------------------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Agent token                      | Shown once by `courier agent add`                                             | None          | Not stored by agent-courier. A program with it is that agent and can answer its approval questions                                                                                                                         |
+| Agent token                      | Shown once by `courier agent add` or `courier agent token`                    | None          | Not stored by agent-courier. A program with it is that agent and can answer its approval questions                                                                                                                         |
 | Copy of the agent token          | Claude Code's configuration, written by `claude mcp add`                      | The client's  | With the default (local) scope, it is in `~/.claude.json`. Do not use `--scope project`: it writes `.mcp.json` into the project, which can be committed                                                                    |
 | Copy in shell history            | Your shell's history file, if you ran `claude mcp add` or `agy mcp add` there | The shell's   | Run the command with a leading space when your shell ignores those (`HISTCONTROL=ignorespace`), or remove the line afterwards                                                                                              |
 | Copy for Codex CLI               | The environment variable named in `bearer_token_env_var`                      | The process's | Codex CLI passes its environment to the commands it runs; exclude the variable with `shell_environment_policy`, and do not set it in a file the agent can read, such as `~/.zshrc` (see [mcp.md](mcp.md#connect-a-client)) |
 | Copy for Antigravity CLI         | `~/.gemini/config/mcp_config.json`, written by `agy mcp add`                  | The client's  | Prevent agent access to this file, as for Claude Code                                                                                                                                                                      |
-| Token hashes, pairings, messages | `~/.config/agent-courier/state.json`                                          | 0600          | Holds the text of messages for 7 days. A program that can write it can act as any agent                                                                                                                                    |
+| Token hashes, pairings, messages | `~/.config/agent-courier/state.json`                                          | 0600          | Holds the text of messages ([how long](#conditions-of-the-design)). A program that can write it can act as any agent                                                                                                       |
 | Data directory                   | `~/.config/agent-courier/`                                                    | 0700          | `COURIER_HOME` moves it                                                                                                                                                                                                    |
 | Dedicated SSH private key        | Machine A, for example `~/.ssh/courier-b`                                     | 0600          | With it, a program can exchange for that one pairing: deliver to machine B's agents that allow machine A's agents, and take what they queued for machine A                                                                 |
 | Pinned host key                  | Machine A, for example `~/.ssh/known_hosts_courier`                           | 0644          | Not secret, but its integrity matters                                                                                                                                                                                      |
@@ -111,10 +115,20 @@ agent-courier reads `state.json` only if all these conditions are true:
 - The user of the process owns the file.
 - The group and other users cannot read or write it.
 
-It writes the file whole: a new temporary file (0600), then a rename. A damaged or unknown file
-is left as it is and reported; agent-courier does not start afresh over it. Changes are made
-under a lock file that holds its owner's token. A process removes only its own lock, and takes
-over a lock only when its process is gone or it is older than 60 seconds.
+It writes the file whole: a new temporary file (0600), written to the last byte and synced,
+then a rename. A write that stops short leaves the old file. A damaged or unknown file is left
+as it is and reported; agent-courier does not start afresh over it.
+
+Changes are made under two locks. On macOS, the system holds an exclusive lock on
+`state.lock.os` for the process and lets it go when the process ends, however it ends. Then the
+lock file `state.lock` holds its owner's token; a process removes only its own. It takes over a
+lock file only when its holder is certainly gone: the process has ended, the system has
+restarted since, or the process id now belongs to a newer process. A live holder keeps the lock
+however long it takes: other commands wait 5 seconds, then report that the state is busy and
+change nothing. Before writing, a process checks that the lock is still its own.
+
+Run one release at a time on a machine: a `courier serve` of 2026.12.10 or earlier still takes
+over a lock older than 60 seconds. Restart `courier serve` after an update.
 
 ## Agent limits
 
@@ -141,8 +155,10 @@ over a lock only when its process is gone or it is older than 60 seconds.
 - If the client cannot ask, sends are refused unless auto-approve is on.
 - With auto-approve, 12 messages back and forth without an approval stop the pair until you
   approve one.
-- Each send has an `idempotency_key`. A key is used one time per agent for 24 hours. An unknown
-  outcome locks the key for 24 hours.
+- Each send has an `idempotency_key`. A key is used one time per agent (by its id, not its
+  name) for 24 hours. An unknown outcome locks the key for 24 hours. A key used before an
+  update from release 2026.12.10 or earlier stays used for the rest of its 24 hours but shows
+  no `message_id` or status to anyone: the old ledger cannot tell whose it was.
 - Incoming text comes in a JSON envelope: `untrusted: true`, a notice, the sender
   (`machine` and `agent`) and the text. JSON keeps the text inside a string, so text that
   imitates the envelope cannot leave it.
@@ -180,8 +196,29 @@ These are the limits of what agent-courier can do. Plan for them.
 - **Untrusted text is an instruction to the model, not a barrier.** The envelope and its notice
   tell the agent that the text is data. A model can still follow text in it. Keep your approval
   on for agents that can act on important systems.
-- **Message text stays on disk for 7 days** in `state.json` on both machines, and in the
-  client's conversation history. Use disk encryption on both machines.
+- **Message text stays on disk** in `state.json` on both machines, and in the client's
+  conversation history. Use disk encryption on both machines. agent-courier removes from
+  `state.json`:
+  - a received message 7 days after it arrived, once the agent has read it. An unread message
+    stays until the agent reads it (or the agent is removed). After an update from release
+    2026.12.10 or earlier, a message from before the update that the user has not adopted is
+    read by nobody: read, it is removed 7 days after it arrived; unread, it stays until it is
+    adopted or that name is removed;
+  - a sent message 7 days after its outcome (delivered, refused, expired, unsent, or in flight
+    after a pause or revoke). A queued one stays until it is settled. A message the other
+    side may still answer (delivered, in flight, or expired after it was handed over; not one
+    refused there, and not one from before an update that nobody adopted) leaves a
+    reply link without its text (ids, pairing, the agent): until 7 days plus 24 hours and 5
+    minutes after its outcome (2 minutes more for one left in flight), a reply to it is taken
+    once. The link remembers when a reply
+    came; it does not keep the message longer;
+  - beyond 200 of either per agent, the oldest first, with the same exceptions.
+
+  The cleanup runs with each exchange and, while `courier serve` runs, at its start and every
+  hour, also with no pairing left. It also marks as expired a message that has waited 24
+  hours. While no service runs and no exchange comes, nothing is
+  removed. It does not reach copies such as backups or the client's history.
+
 - **The directory of agents is shared with the paired machine.** Each exchange tells the other
   machine which local agents are open to it and whom they allow.
 - **Clocks.** A message older than 24 hours or more than 5 minutes in the future is refused.

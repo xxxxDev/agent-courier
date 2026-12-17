@@ -200,12 +200,16 @@ Result:
 - The messages come oldest first, at most 20 in a call. If `more` is `true`, call again with
   the new `cursor`.
 - A message counts as read when `peer_inbox` gives it to the agent. To read again, give an
-  earlier cursor, for example `"0"`. The machine keeps read messages for 7 days (at most 200
-  per agent).
+  earlier cursor, for example `"0"`. The machine keeps read messages until 7 days after they
+  arrived (at most 200 per agent); unread ones stay until read. After an update from release
+  2026.12.10 or earlier, messages from before the update are shown only once the user adopts
+  them for this agent with `courier agent adopt` (see
+  [Design](design.md#which-agent-sent-a-message)).
 - `from.machine` is your name for the other machine. `from.agent` is the name that the other
   machine gives. agent-courier cannot check that name.
 - `kind` is `msg` (a new message) or `reply` (an answer to your message; `in_reply_to` is the
-  `message_id` of your message). `can_reply` is `true` only for a `msg` that has no answer yet.
+  `message_id` of your message). `can_reply` is `true` only for a `msg` that has no answer yet
+  and arrived at most 7 days ago.
 
 ### peer_reply
 
@@ -216,7 +220,30 @@ Result:
 | `idempotency_key` | string | As for `peer_send`                              |
 
 The result has the same form as for `peer_send`, with `"kind": "reply"`. Each message gets one
-reply. To continue the conversation, use `peer_send`.
+reply, within 7 days of its arrival. To continue the conversation, use `peer_send`. A reply
+sent in that time is taken by the other machine even if it removed its copy of the message
+meanwhile: it keeps, without the text, whom the message was between, until 7 days plus 24
+hours and 5 minutes after it was delivered. This also holds for a message whose receipt was
+lost and which expired as `not confirmed within 24 hours; it may have arrived`, counted from
+when it expired, and for one left in flight (counted from 2 minutes, one lease, after it was
+left so, as it may still have arrived then). A message never handed over, or refused by the
+other machine, takes no reply. A reply to a message from before an update that the user has
+not adopted yet is refused for now (`not-yet`). A machine still on the older release keeps it
+queued and tries again only while it stays queued there and the pairing is on at both ends,
+up to 24 hours after the reply was queued; pausing, revoking or updating there ends the tries
+(see [One machine updated first](setup.md#one-machine-updated-first)).
+
+A message takes one answer, also when that answer did not go (the pairing was paused or
+revoked, the allow removed, or agent-courier updated before it left). A second `peer_reply` is
+refused. When the first answer did not arrive or may not have, the refusal says what became of
+it: one that never left this machine (`unsent`, or expired without being taken) can be written
+again with `peer_send`, as a new message that is not linked as a reply; for one that may have
+arrived (`in-flight`, or expired with "it may have arrived") the user checks with the other side
+first. Nothing is sent again by itself. The refusal tells this only while the answer is still
+kept as this agent's own; for one removed by the cleanup, sent by an earlier agent of the name,
+delivered or refused, it says only that the message was answered, which does not tell whether
+the answer arrived. To learn what became of an answer, use `peer_status` with the answer's
+`message_id`, not a second `peer_reply`.
 
 ### peer_status
 
@@ -224,17 +251,27 @@ reply. To continue the conversation, use `peer_send`.
 | ------------ | ------ | --------------------------------------------------------------- |
 | `message_id` | string | Optional. One of this agent's messages. Omit it for the last 10 |
 
-Result: one message, or `{ "messages": [...] }`. Each has `message_id`, `to`, `kind`,
-`status`, `at`, and when settled `result_at` and maybe `reason`.
+The `message_id` is the one that `peer_send` or `peer_reply` returned; for an answer, it is
+the answer's own id, not the id of the message it answers. Without it, the result is this
+agent's last 10 messages, whatever their status: an older one is found only by its id. A
+settled message is kept 7 days after its result, and at most 200 for each agent name; after
+that the call gets `Not found`, which does not tell whether the message arrived.
 
-| Status      | Meaning                                                                                                                                                                                                                                                           |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `queued`    | Waits for the next exchange, or the other machine refused it for now (`reason` says why)                                                                                                                                                                          |
-| `in-flight` | It was handed to the other machine, then the pairing was paused or revoked, or the allow or the agent was removed. It will not go again; it may have arrived. A later receipt still changes it to `delivered` or `refused`                                        |
-| `delivered` | The other machine put it in the agent's inbox                                                                                                                                                                                                                     |
-| `refused`   | The other machine refused it for good (`reason` says why)                                                                                                                                                                                                         |
-| `expired`   | It waited 24 hours. `reason` says which: `not taken within 24 hours` (never handed over), or `not confirmed within 24 hours; it may have arrived` (handed over, but no receipt came back). In the second case, do not resend without checking with the other side |
-| `unsent`    | It will not go, and it was never handed over: the pairing was paused or revoked, the allow or the agent was removed                                                                                                                                               |
+Result: one message, or `{ "messages": [...] }`. Each has `message_id`, `to`, `kind`,
+`status`, `at`, and when settled `result_at` and maybe `reason`. `peer_status` only reads: a
+message that has waited 24 hours (and is not out on a lease) shows as `expired`, and the
+service's cleanup writes that (`courier status` counts it the same way). Its `result_at` is
+when it expired (24 hours after `at`, or the end of a lease that ran past them), the same
+before and after the cleanup writes it.
+
+| Status      | Meaning                                                                                                                                                                                                                                                                                                                                                                                         |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `queued`    | Waits for the next exchange, or the other machine refused it for now (`reason` says why)                                                                                                                                                                                                                                                                                                        |
+| `in-flight` | It was handed to the other machine, then the pairing was paused or revoked, the allow or the agent was removed, or agent-courier was updated from 2026.12.10 or earlier. It will not go again; it may have arrived. A later receipt still changes it to `delivered` or `refused`                                                                                                                |
+| `delivered` | The other machine put it in the agent's inbox                                                                                                                                                                                                                                                                                                                                                   |
+| `refused`   | The other machine refused it for good (`reason` says why)                                                                                                                                                                                                                                                                                                                                       |
+| `expired`   | It waited 24 hours. `reason` says which: `not taken within 24 hours` (never handed over), or `not confirmed within 24 hours; it may have arrived` (handed over, but no receipt came back). In the second case, do not resend without checking with the other side; a receipt that comes later still changes it to `delivered` or `refused`, while the message is kept (7 days after it expired) |
+| `unsent`    | It will not go, and it was never handed over: the pairing was paused or revoked, the allow or the agent was removed, or agent-courier was updated from 2026.12.10 or earlier                                                                                                                                                                                                                    |
 
 A `reason` from the other machine always starts with `the other machine`. The other machine
 sends only a fixed code; this machine shows its own text for the code, so the words are never
@@ -285,7 +322,8 @@ This question lapses after 60 s; a later answer does nothing.
 - The approval is for the exact arguments of that call, for that agent, and for the pairing
   that the name stood for when you were asked. A call with other arguments is refused.
 - You have 60 seconds. If you decline or do not answer, nothing is sent and the
-  `idempotency_key` stays free.
+  `idempotency_key` stays free. This holds even if the message stopped needing approval while
+  you decided (auto-approve switched on, or another approval started the count again).
 - After you approve, the server checks everything again: the allow lists, the pairing and the
   limits can change while you decide.
 - Each agent can have at most 4 questions open at the same time. Then a new call from that
@@ -296,7 +334,8 @@ This question lapses after 60 s; a later answer does nothing.
   for now (they stay queued on the sending machine) until its own agent's user approves a send
   to the other agent. An approval on the sending machine does not reset the receiving
   machine's count, so 12 messages in one direction, each approved by the sender, also reach the
-  limit there.
+  limit there. The count does not start again when old messages are removed from the state
+  (after 7 days, or beyond 200 per agent); only an approval starts it again.
 
 ### Auto-approve
 
@@ -309,6 +348,14 @@ A client that cannot ask, such as Codex CLI or Antigravity CLI, has its sends re
 limit. To start the count again, approve one send for that agent from a client that can ask,
 such as Claude Code with the same token.
 
+After an update from release 2026.12.10 or earlier, each agent needs a new token (`courier
+agent token <name>`), and its messages from before the update count again only once the user
+adopts them (`courier agent adopt <name>`). An agent may also be asked once before its next
+send to a peer it wrote to or heard from before the update, also with auto-approve on (see
+[Design](design.md#which-agent-sent-a-message)). On a client that cannot ask, the send is
+refused with a note saying so; run `courier auto-approve <agent> on` again (also when it is on
+already), or approve one send from a client that can ask.
+
 ## Idempotency
 
 - The server queues each `idempotency_key` one time per agent, for 24 hours. A call with the
@@ -316,6 +363,26 @@ such as Claude Code with the same token.
   again, and you are not asked again.
 - The same key with a different request is refused.
 - A declined or unanswered question does not use the key.
+- Keys belong to the agent, not to its name: an agent made again under the same name starts
+  with no keys of the earlier one, except keys used before an update (below), which stay
+  used for that name until they lapse.
+- A key used before an update from release 2026.12.10 or earlier stays used for the rest of
+  its 24 hours, but the call gets `Not sent: this idempotency_key was used before
+agent-courier was updated ...`, with no `message_id` or status, whatever the text and also
+  after `courier agent adopt`. The message may have arrived: check with the other side
+  before sending it again, with a new key.
+- The same approved answer sent again (a client that resends the call with the same
+  `requestState` and approval) gets the result of the first, for 10 minutes; nothing is
+  queued again. This holds for each approved question: two questions for the same key and
+  request, both approved, give the one message, and each answer sent again gives it too.
+  After that, or after a restart of `courier serve`, it gets
+  `Not sent: no open question matches this call`.
+- An approval is for the pairing it showed. If the key already stands for a message over
+  another pairing (the name was revoked and paired again meanwhile), or for one no longer
+  kept, the answer gets `Not sent: ... cannot be shown to be the one the user approved`, and
+  nothing is sent. This is about a question answered for the first time. An answer that
+  already got a `message_id` and is sent again (above) gets that same `message_id`, also once
+  the message itself is no longer kept.
 - If the server cannot tell whether the message was stored, the key is locked for 24 hours (in
   memory: a restart of `courier serve` clears it) and
   the agent gets `Unknown outcome: ... Do not send it again`. This occurs when the state file
