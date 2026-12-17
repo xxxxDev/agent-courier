@@ -6,8 +6,9 @@
 import { conflict, invalid, limit, notFound } from "./errors.ts";
 import { AGENT_NAME } from "./ids.ts";
 import { MAX_ALLOW } from "./limits.ts";
-import { findAgent } from "./agents.ts";
+import { findAgent, sentBy } from "./agents.ts";
 import { findPair } from "./pairing.ts";
+import { abandon } from "./outbox.ts";
 import type { Agent, DirectoryEntry, State } from "./state.ts";
 
 /** Parses `machine/agent`. */
@@ -41,8 +42,16 @@ export function allow(s: State, local: string, target: string): void {
   a.allow.push({ pairId: p.pairId, agent });
 }
 
-/** Takes it back. What the agent queued for that agent is settled when it would leave. */
-export function disallow(s: State, local: string, target: string): void {
+/**
+ * Takes it back. What the agent queued for that agent is settled at once (unsent, or in
+ * flight if it was handed over already), so allowing it again later sends none of it.
+ */
+export function disallow(
+  s: State,
+  local: string,
+  target: string,
+  now: number,
+): void {
   const a = findAgent(s, local);
   const { machine, agent } = parseTarget(target);
   const p = findPair(s, machine);
@@ -51,6 +60,9 @@ export function disallow(s: State, local: string, target: string): void {
   a.allow = a.allow.filter(
     (x) => !(x.pairId === p.pairId && x.agent === agent),
   );
+  for (const m of s.outbox)
+    if (sentBy(a, m) && m.pairId === p.pairId && m.to === agent)
+      abandon(m, "the agent was closed to that agent", now);
 }
 
 /** What the other machine is told: this machine's agents open to the pairing, and whom. */

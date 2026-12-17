@@ -2,6 +2,7 @@
 // string value, so text that imitates a delimiter, a header or an instruction cannot leave
 // it. Who sent it is the other machine's word.
 
+import { canReply } from "../core/send.ts";
 import type { InMsg } from "../core/state.ts";
 
 export const NOTICE =
@@ -23,7 +24,7 @@ export interface Envelope {
   text: string;
 }
 
-export const envelope = (m: InMsg): Envelope => ({
+export const envelope = (m: InMsg, now: number = Date.now()): Envelope => ({
   untrusted: true,
   notice: NOTICE,
   message_id: m.id,
@@ -31,6 +32,6 @@ export const envelope = (m: InMsg): Envelope => ({
   from: { machine: m.machine, agent: m.from },
   at: m.at,
   ...(m.replyTo ? { in_reply_to: m.replyTo } : {}),
-  can_reply: m.kind === "msg" && !m.answeredBy,
+  can_reply: canReply(m, now),
   text: m.text,
 });

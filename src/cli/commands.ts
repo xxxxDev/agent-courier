@@ -7,10 +7,13 @@ import { fileURLToPath } from "node:url";
 import {
   addAgent,
   findAgent,
+  newAgentToken,
   removeAgent,
+  sentBy,
   setAutoApprove,
 } from "../core/agents.ts";
 import { allow, disallow } from "../core/allow.ts";
+import { expireOut } from "../core/outbox.ts";
 import { CourierError, invalid } from "../core/errors.ts";
 import { unread } from "../core/inbox.ts";
 import {
@@ -24,6 +27,7 @@ import {
   pausePair,
   revokePair,
 } from "../core/pairing.ts";
+import { adopt, unadopted, updateNotes } from "../core/migrate.ts";
 import type { State, Store, Transport } from "../core/state.ts";
 import { PairAnswer, V } from "../core/wire.ts";
 import {
@@ -130,6 +134,31 @@ export function agent(ctx: Ctx, argv: string[]): void {
     );
     return;
   }
+  if (sub === "token") {
+    const [name] = expectWords(p, 1, "courier agent token <name>");
+    const { token, port } = ctx.store.update((s) => ({
+      token: newAgentToken(s, name!),
+      port: s.port,
+    }));
+    ctx.out(
+      `New token for agent ${name}; the one before no longer works. It is shown once; it is not stored and cannot be shown again.`,
+    );
+    ctx.out("");
+    ctx.out(
+      "Run this where that session works (remove its courier server first, for example with: claude mcp remove courier):",
+    );
+    ctx.out("");
+    ctx.out(`  ${mcpAddLine(port, token)}`);
+    return;
+  }
+  if (sub === "adopt") {
+    const [name] = expectWords(p, 1, "courier agent adopt <name>");
+    const n = ctx.store.update((s) => adopt(s, findAgent(s, name!)));
+    ctx.out(
+      `Agent ${name} now has the messages from before the update that named it: ${n.sent} sent, ${n.received} received.`,
+    );
+    return;
+  }
   if (sub === "list") {
     expectWords(p, 0, "courier agent list");
     const s = ctx.store.read();
@@ -138,7 +167,7 @@ export function agent(ctx: Ctx, argv: string[]): void {
     for (const a of s.agents) ctx.out(agentLine(s, a.name));
     return;
   }
-  throw new UsageError("usage: courier agent add|list|remove ...");
+  throw new UsageError("usage: courier agent add|token|adopt|list|remove ...");
 }
 
 function agentLine(s: State, name: string): string {
@@ -147,7 +176,10 @@ function agentLine(s: State, name: string): string {
     (x) =>
       `${s.pairs.find((p) => p.pairId === x.pairId)?.name ?? "?"}/${x.agent}`,
   );
-  return `${a.name}  auto-approve ${a.autoApprove ? "on" : "off"}  unread ${unread(s, a)}  allows ${allows.join(", ") || "(none)"}`;
+  return [
+    `${a.name}  auto-approve ${a.autoApprove ? "on" : "off"}  unread ${unread(s, a)}  allows ${allows.join(", ") || "(none)"}`,
+    ...updateNotes(s, a).map((x) => `    ${x}`),
+  ].join("\n");
 }
 
 export function autoApprove(ctx: Ctx, argv: string[]): void {
@@ -328,7 +360,9 @@ export function setAllow(ctx: Ctx, argv: string[], on: boolean): void {
     `courier ${verb} <local agent> <machine>/<agent>`,
   );
   ctx.store.update((s) =>
-    on ? allow(s, local!, target!) : disallow(s, local!, target!),
+    on
+      ? allow(s, local!, target!)
+      : disallow(s, local!, target!, ctx.store.now()),
   );
   ctx.out(
     on
@@ -342,6 +376,8 @@ export function status(ctx: Ctx, argv: string[]): void {
   expectWords(p, 0, "courier status [--json]");
   const s = ctx.store.read();
   const now = ctx.store.now();
+  // As peer_status: what has waited past its 24 hours counts as expired, without a write.
+  expireOut(s, now);
   const view = {
     machine: s.name,
     machineId: s.machineId,
@@ -351,11 +387,12 @@ export function status(ctx: Ctx, argv: string[]): void {
       : null,
     agents: s.agents.map((a) => ({
       name: a.name,
+      ...(a.newToken ? { needsNewToken: true } : {}),
+      ...(unadopted(s, a.name) ? { unadopted: unadopted(s, a.name) } : {}),
       autoApprove: a.autoApprove,
       unread: unread(s, a),
-      queued: s.outbox.filter(
-        (m) => m.agent === a.name && m.status === "queued",
-      ).length,
+      queued: s.outbox.filter((m) => sentBy(a, m) && m.status === "queued")
+        .length,
       allows: a.allow.map(
         (x) =>
           `${s.pairs.find((q) => q.pairId === x.pairId)?.name ?? "?"}/${x.agent}`,
@@ -387,10 +424,12 @@ export function status(ctx: Ctx, argv: string[]): void {
   ctx.out("");
   ctx.out("Agents:");
   if (!view.agents.length) ctx.out("  (none)");
-  for (const a of view.agents)
+  for (const [i, a] of view.agents.entries()) {
     ctx.out(
       `  ${a.name}  auto-approve ${a.autoApprove ? "on" : "off"}  unread ${a.unread}  queued ${a.queued}  allows ${a.allows.join(", ") || "(none)"}`,
     );
+    for (const note of updateNotes(s, s.agents[i]!)) ctx.out(`    ${note}`);
+  }
   ctx.out("");
   ctx.out("Paired machines:");
   if (!view.pairs.length) ctx.out("  (none)");

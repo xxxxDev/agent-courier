@@ -10,18 +10,20 @@ import {
   WAITING_IN,
 } from "./limits.ts";
 import { allows } from "./allow.ts";
+import { receivedBy, sentBy } from "./agents.ts";
 import { newId } from "./ids.ts";
 import type { RefusalCode } from "./reasons.ts";
 import { textProblem } from "./text.ts";
-import { loopReached } from "./turns.ts";
-import type { WireItem } from "./outbox.ts";
+import { NOBODY } from "./migrate.ts";
+import { carryPruned, loopReached } from "./turns.ts";
+import { mayHaveArrived, type WireItem } from "./outbox.ts";
 import type { Agent, InMsg, Pair, State } from "./state.ts";
 
 export type Delivery =
   { ok: true } | { ok: false; code: RefusalCode; retry?: boolean };
 
 export const unread = (s: State, a: Agent): number =>
-  s.inbox.filter((m) => m.agent === a.name && !m.read).length;
+  s.inbox.filter((m) => receivedBy(a, m) && !m.read).length;
 
 export function deliver(
   s: State,
@@ -35,30 +37,61 @@ export function deliver(
   const problem = textProblem(it.text);
   if (problem) return { ok: false, code: "bad-text" };
   let replyTo: string | undefined;
+  let answered: { answered?: boolean } | undefined;
   if (it.kind === "reply") {
-    // A reply answers something this agent sent that agent, once.
-    const orig = s.outbox.find(
-      (m) =>
-        m.id === it.replyTo &&
-        m.pairId === p.pairId &&
-        m.agent === a.name &&
-        m.to === it.from &&
-        m.kind === "msg",
-    );
-    if (!orig) return { ok: false, code: "not-a-reply" };
-    if (
-      s.inbox.some(
+    // A reply answers something this agent sent that agent, once: a message still kept, or
+    // what is left of it once removed (a reply link).
+    const orig =
+      s.outbox.find(
         (m) =>
-          m.agent === a.name && m.kind === "reply" && m.replyTo === orig.id,
+          m.id === it.replyTo &&
+          m.pairId === p.pairId &&
+          sentBy(a, m) &&
+          m.to === it.from &&
+          // Only one that may have reached that side (handed over, not refused there).
+          mayHaveArrived(m),
+      ) ??
+      s.replyLinks?.find(
+        (l) =>
+          l.id === it.replyTo &&
+          l.pairId === p.pairId &&
+          l.agentId === a.id &&
+          l.to === it.from &&
+          l.until >= now,
+      );
+    if (!orig) {
+      // Its message is from before the update and waits for the user to adopt it
+      // (`courier agent adopt`): not yet, rather than never. The other side tries again
+      // until its own 24 hours are up.
+      const waiting = s.outbox.find(
+        (m) =>
+          m.id === it.replyTo &&
+          m.pairId === p.pairId &&
+          m.agentId === NOBODY &&
+          m.agent === a.name &&
+          m.to === it.from &&
+          mayHaveArrived(m),
+      );
+      if (!waiting) return { ok: false, code: "not-a-reply" };
+      // One already answered before the update takes no reply, adopted or not.
+      return waiting.answered
+        ? { ok: false, code: "already-answered" }
+        : { ok: false, code: "not-yet", retry: true };
+    }
+    if (
+      orig.answered ||
+      s.inbox.some(
+        (m) => receivedBy(a, m) && m.kind === "reply" && m.replyTo === orig.id,
       )
     )
       return { ok: false, code: "already-answered" };
     replyTo = orig.id;
+    answered = orig;
   }
   const hour = now - 3600_000;
   const lastHour = s.inbox.filter(
     (m) =>
-      m.agent === a.name &&
+      receivedBy(a, m) &&
       m.pairId === p.pairId &&
       m.from === it.from &&
       Date.parse(m.at) > hour,
@@ -81,6 +114,7 @@ export function deliver(
     id: newId(),
     itemId: it.id,
     agent: a.name,
+    agentId: a.id,
     pairId: p.pairId,
     machine: p.name,
     from: it.from,
@@ -91,6 +125,7 @@ export function deliver(
     at: new Date(now).toISOString(),
   };
   s.inbox.push(m);
+  if (answered) answered.answered = true;
   return { ok: true };
 }
 
@@ -100,7 +135,7 @@ export function readInbox(
   a: Agent,
   cursor: number | undefined,
 ): { messages: InMsg[]; cursor: number; more: boolean } {
-  const mine = s.inbox.filter((m) => m.agent === a.name);
+  const mine = s.inbox.filter((m) => receivedBy(a, m));
   // Without a cursor: what has not been handed out yet. With one: everything after it; a
   // cursor beyond the newest number reads nothing and skips nothing.
   const after =
@@ -122,11 +157,25 @@ export function pruneIn(s: State, now: number): void {
   const count = new Map<string, number>();
   for (let i = s.inbox.length - 1; i >= 0; i--) {
     const m = s.inbox[i]!;
-    const isUnread = !m.read && s.agents.some((x) => x.name === m.agent);
-    const n = count.get(m.agent) ?? 0;
-    if (!isUnread && (Date.parse(m.at) < now - KEEP_MS || n >= KEEP_PER_AGENT))
+    // Unread stays while its agent exists. One an update could not tie to an agent stays
+    // unread on disk (nobody can read it) while an agent of its name exists, so an update
+    // never deletes what was not read; it goes when that name is removed.
+    // Messages from before an update that nobody adopted count per name they name.
+    const owner =
+      m.agentId === NOBODY ? `${NOBODY}:${m.agent}` : (m.agentId ?? m.agent);
+    const isUnread =
+      !m.read &&
+      (s.agents.some((x) => receivedBy(x, m)) ||
+        (m.agentId === NOBODY && s.agents.some((x) => x.name === m.agent)));
+    const n = count.get(owner) ?? 0;
+    if (
+      !isUnread &&
+      (Date.parse(m.at) < now - KEEP_MS || n >= KEEP_PER_AGENT)
+    ) {
+      carryPruned(s, { dir: "in", msg: m });
       continue;
-    count.set(m.agent, n + 1);
+    }
+    count.set(owner, n + 1);
     kept.push(m);
   }
   s.inbox = kept.toReversed();

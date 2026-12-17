@@ -12,7 +12,7 @@ import {
   type ServerContext,
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { findAgent } from "../core/agents.ts";
+import { agentById, sentBy } from "../core/agents.ts";
 import { CourierError, type ErrorKind } from "../core/errors.ts";
 import { CURSOR, IDEMPOTENCY_KEY, UUID } from "../core/ids.ts";
 import { readInbox } from "../core/inbox.ts";
@@ -20,6 +20,7 @@ import { peekKey, recordKey } from "../core/ledger.ts";
 import { LOOP, TEXT_CHARS } from "../core/limits.ts";
 import { expireOut, outView } from "../core/outbox.ts";
 import {
+  askedFirst,
   checkSend,
   loopMessage,
   needsApproval,
@@ -47,8 +48,8 @@ export interface ToolDeps {
   store: Store;
   confirmations: Confirmations;
   unknown: UnknownKeys;
-  /** Something was queued: exchange soon. */
-  kick: () => void;
+  /** Something was queued for this pairing: exchange soon. */
+  kick: (pairId?: string) => void;
   /** The service's local log. */
   log: (line: string) => void;
 }
@@ -176,6 +177,12 @@ function canConfirm(server: McpServer): boolean {
   );
 }
 
+/** The agent a request was authenticated as. */
+export interface Me {
+  id: string;
+  name: string;
+}
+
 /** A send: what it goes to and with which words, worked out from the state each time. */
 interface Plan {
   tool: "peer_send" | "peer_reply";
@@ -232,6 +239,21 @@ export function question(
   };
 }
 
+const NO_QUESTION = text(
+  "Not sent: no open question matches this call (already answered, or the service restarted); nothing was sent.",
+  true,
+);
+
+const BEFORE_UPDATE = text(
+  "Not sent: this idempotency_key was used before agent-courier was updated, and what became of that message cannot be shown. It may have arrived: check with the other side before sending it again, then use a new key.",
+  true,
+);
+
+const OTHER_PAIRING = text(
+  "Not sent: this idempotency_key already stands for a message that cannot be shown to be the one the user approved (it went over another pairing, or is no longer kept); nothing was sent.",
+  true,
+);
+
 const UNKNOWN = text(
   "Unknown outcome: an earlier call with this idempotency_key may or may not have queued the message. Do not send it again; check peer_status, or ask the user.",
   true,
@@ -241,18 +263,20 @@ async function guardedSend(
   server: McpServer,
   deps: ToolDeps,
   ctx: ServerContext,
-  agentName: string,
+  agent: Me,
   args: unknown,
   plan: Plan,
 ): Promise<Result> {
   const { store, confirmations } = deps;
   const now = store.now();
-  if (deps.unknown.has(agentName, plan.key)) return UNKNOWN;
+  const agentName = agent.name;
+  if (deps.unknown.has(agent.id, plan.key)) return UNKNOWN;
 
   /** Everything checked against the state as it is now; throws a CourierError. */
   const check = (s: State) => {
-    const a = findAgent(s, agentName);
-    const seen = peekKey(s, a.name, plan.key, plan.payload, store.now());
+    const a = agentById(s, agent.id);
+    const seen = peekKey(s, a, plan.key, plan.payload, store.now());
+    if (seen.kind === "before-update") return { done: BEFORE_UPDATE };
     if (seen.kind === "conflict")
       return {
         done: text(
@@ -262,11 +286,14 @@ async function guardedSend(
       };
     if (seen.kind === "repeat") {
       const m = s.outbox.find((x) => x.id === seen.messageId);
+      // Only ever a message of this agent's own (the key is its own; this holds anyway).
+      if (m && !sentBy(a, m)) return { done: BEFORE_UPDATE };
       return {
         done: json({
           note: "Already queued earlier with this idempotency_key; not sent again.",
           ...(m ? outView(m) : { message_id: seen.messageId }),
         }),
+        messageId: seen.messageId,
       };
     }
     const { target, reply } = plan.resolve(s, a);
@@ -274,12 +301,37 @@ async function guardedSend(
     return { a, target, reply };
   };
 
+  /** What the last commit queued, if anything. */
+  let queued: { id: string; pairId: string } | undefined;
+  /**
+   * The message the last commit's result stands for: the one it queued, or the one this
+   * key already queued (for this agent, over the pairing the person was shown).
+   */
+  let matched: string | undefined;
+  const lastQueued = () => queued;
+  const lastMatched = () => matched;
   /** pairId: the pairing the person was shown, when they were asked. */
   const commit = (approved: boolean, pairId?: string): ToolResult => {
+    queued = undefined;
+    matched = undefined;
     try {
       const out = store.update((s) => {
         const c = check(s);
-        if ("done" in c) return c.done;
+        if ("done" in c) {
+          if ("messageId" in c) {
+            const m = s.outbox.find((x) => x.id === c.messageId);
+            const same =
+              m !== undefined &&
+              m.agentId === agent.id &&
+              (pairId === undefined || m.pairId === pairId);
+            // An approval stands for the pairing the person was shown: a message this key
+            // queued over another one (or one no longer kept, so not provably the same) is
+            // not its result.
+            if (!same && pairId !== undefined) return OTHER_PAIRING;
+            if (same) matched = m.id;
+          }
+          return c.done;
+        }
         if (pairId !== undefined && c.target.pair.pairId !== pairId)
           return text(
             "Not sent: that name now stands for another pairing than the one the user approved; nothing was sent.",
@@ -297,22 +349,84 @@ async function guardedSend(
           { text: plan.text, ...(c.reply ? { reply: c.reply } : {}), approved },
           store.now(),
         );
-        recordKey(s, c.a.name, plan.key, plan.payload, m.id, store.now());
+        recordKey(s, c.a, plan.key, plan.payload, m.id, store.now());
+        queued = { id: m.id, pairId: c.target.pair.pairId };
+        matched = m.id;
         return json({
           note: "Queued: it goes with the next exchange. peer_status shows when the other machine took it.",
           ...outView(m),
         });
       });
-      if (!out.isError) deps.kick();
+      const q = lastQueued();
+      if (q) deps.kick(q.pairId);
       return out;
     } catch (err) {
       if (err instanceof CommitUnknownError) {
-        deps.unknown.add(agentName, plan.key);
+        deps.unknown.add(agent.id, plan.key);
         return UNKNOWN;
       }
       return failed(err, deps.log);
     }
   };
+
+  // A call that carries an answer settles that question and nothing else: only an explicit
+  // approval of an open question sends, even if the message no longer needs one (another
+  // send's approval or auto-approve switched on meanwhile). A declined, cancelled or lapsed
+  // question never falls through to the unasked path.
+  const answering = ctx.mcpReq.requestState();
+  if (answering !== undefined || ctx.mcpReq.inputResponses !== undefined) {
+    if (typeof answering !== "string")
+      return text(
+        "Not sent: an answer came without the question it answers; nothing was sent.",
+        true,
+      );
+    const digest = digestOf(agent.id, plan.tool, args);
+    const { taken, bound, messageId } = confirmations.takeBound(
+      answering,
+      digest,
+    );
+    const approves =
+      acceptedContent(ctx.mcpReq.inputResponses, "confirm")?.approve === true;
+    switch (taken) {
+      case "ok":
+        break;
+      case "expired":
+        return text(
+          `Not sent: the user did not answer within ${Math.round(confirmations.ttlMs / 1000)} s; nothing was sent.`,
+          true,
+        );
+      case "mismatch":
+        return text(
+          "Refused: the arguments differ from what the user was asked about; nothing was sent.",
+          true,
+        );
+      case "answered":
+        // The same approved answer again (a client resending it): the result it had, if
+        // that message is still what this key stands for; never a new message.
+        if (approves) {
+          try {
+            const c = check(store.read());
+            if ("messageId" in c && c.messageId === messageId)
+              return c.done as ToolResult;
+          } catch (err) {
+            return failed(err, deps.log);
+          }
+        }
+        return NO_QUESTION;
+      case "unknown":
+        return NO_QUESTION;
+    }
+    if (!approves) return text("Not sent: the user did not approve.", true);
+    if (ctx.mcpReq.signal.aborted)
+      return text("Not sent: the call was cancelled.", true);
+    const out = commit(true, bound);
+    // This approval's result, whether it queued the message or found it queued under the
+    // same key by another approval: the same answer sent again gets it back.
+    const done = lastMatched();
+    if (done !== undefined && !out.isError)
+      confirmations.answered(answering, digest, done);
+    return out;
+  }
 
   let s0: State;
   let first;
@@ -335,57 +449,30 @@ async function guardedSend(
     return text(
       loop
         ? `Denied: ${loopMessage()}, and this client cannot ask the user (MCP elicitation). Nothing was sent.`
-        : `Denied: each message from ${agentName} needs the user's approval, and this client cannot ask (MCP elicitation). Nothing was sent. Use a client that supports elicitation, or the user can run: courier auto-approve ${agentName} on`,
+        : askedFirst(first.a, first.target)
+          ? `Denied: after an update of agent-courier, the next message from ${agentName} to this agent needs the user's approval once, and this client cannot ask (MCP elicitation). Nothing was sent. The user can run: courier auto-approve ${agentName} on (also when it is on already), or approve one send from a client that can ask`
+          : `Denied: each message from ${agentName} needs the user's approval, and this client cannot ask (MCP elicitation). Nothing was sent. Use a client that supports elicitation, or the user can run: courier auto-approve ${agentName} on`,
       true,
     );
 
-  const digest = digestOf(agentName, plan.tool, args);
-  const state = ctx.mcpReq.requestState();
-  if (typeof state !== "string") {
-    const nonce = confirmations.issue(
-      agentName,
-      digest,
-      first.target.pair.pairId,
+  const nonce = confirmations.issue(
+    agent.id,
+    digestOf(first.a.id, plan.tool, args),
+    first.target.pair.pairId,
+  );
+  if (nonce === undefined)
+    return text(
+      "Busy: too many questions already wait for the user; nothing was asked or sent. Try again once they are answered or lapse.",
+      true,
     );
-    if (nonce === undefined)
-      return text(
-        "Busy: too many questions already wait for the user; nothing was asked or sent. Try again once they are answered or lapse.",
-        true,
-      );
-    return inputRequired({
-      inputRequests: {
-        confirm: inputRequired.elicit(
-          question(agentName, plan, first.target, loop, confirmations.ttlMs),
-        ),
-      },
-      requestState: nonce,
-    });
-  }
-  const { taken, bound } = confirmations.takeBound(state, digest);
-  switch (taken) {
-    case "ok":
-      break;
-    case "expired":
-      return text(
-        `Not sent: the user did not answer within ${Math.round(confirmations.ttlMs / 1000)} s; nothing was sent.`,
-        true,
-      );
-    case "mismatch":
-      return text(
-        "Refused: the arguments differ from what the user was asked about; nothing was sent.",
-        true,
-      );
-    case "unknown":
-      return text(
-        "Not sent: no open question matches this call (already answered, or the service restarted); nothing was sent.",
-        true,
-      );
-  }
-  if (acceptedContent(ctx.mcpReq.inputResponses, "confirm")?.approve !== true)
-    return text("Not sent: the user did not approve.", true);
-  if (ctx.mcpReq.signal.aborted)
-    return text("Not sent: the call was cancelled.", true);
-  return commit(true, bound);
+  return inputRequired({
+    inputRequests: {
+      confirm: inputRequired.elicit(
+        question(agentName, plan, first.target, loop, confirmations.ttlMs),
+      ),
+    },
+    requestState: nonce,
+  });
 }
 
 // --- the server --------------------------------------------------------------------------
@@ -405,7 +492,7 @@ export const INSTRUCTIONS =
  */
 export function buildServer(
   deps: ToolDeps,
-  agentName: string,
+  agent: Me,
   canAsk = true,
 ): McpServer {
   const server = new McpServer(
@@ -433,7 +520,7 @@ export function buildServer(
     async () => {
       try {
         const s = store.read();
-        const a = findAgent(s, agentName);
+        const a = agentById(s, agent.id);
         return json({
           you: `${s.name}/${a.name}`,
           auto_approve: a.autoApprove,
@@ -454,7 +541,7 @@ export function buildServer(
       annotations: sends,
     },
     async (args, ctx) =>
-      guardedSend(server, deps, ctx, agentName, args, {
+      guardedSend(server, deps, ctx, agent, args, {
         tool: "peer_send",
         key: args.idempotency_key,
         payload: { to: args.to, text: args.text },
@@ -479,7 +566,7 @@ export function buildServer(
     async (args) => {
       try {
         const page = store.update((s) => {
-          const a = findAgent(s, agentName);
+          const a = agentById(s, agent.id);
           return readInbox(
             s,
             a,
@@ -489,7 +576,7 @@ export function buildServer(
         return json({
           cursor: String(page.cursor),
           more: page.more,
-          messages: page.messages.map(envelope),
+          messages: page.messages.map((m) => envelope(m, store.now())),
         });
       } catch (err) {
         return failed(err, deps.log);
@@ -506,13 +593,18 @@ export function buildServer(
       annotations: sends,
     },
     async (args, ctx) =>
-      guardedSend(server, deps, ctx, agentName, args, {
+      guardedSend(server, deps, ctx, agent, args, {
         tool: "peer_reply",
         key: args.idempotency_key,
         payload: { message_id: args.message_id, text: args.text },
         text: args.text,
         resolve: (s, a) => {
-          const { msg, target } = replyTarget(s, a, args.message_id);
+          const { msg, target } = replyTarget(
+            s,
+            a,
+            args.message_id,
+            store.now(),
+          );
           return { target, reply: msg };
         },
       }),
@@ -522,17 +614,18 @@ export function buildServer(
     "peer_status",
     {
       description:
-        "What became of your messages: queued, delivered, refused, expired or unsent, with the reason. One by message_id, or your last ten.",
+        "What became of your messages: queued, in-flight (handed over, no receipt yet: it may have arrived), delivered, refused, expired or unsent, with the reason. One by message_id, or your last ten.",
       inputSchema: STATUS,
       annotations: readOnly,
     },
     async (args) => {
       try {
-        const mine = store.update((s) => {
-          const a = findAgent(s, agentName);
-          expireOut(s, store.now());
-          return s.outbox.filter((m) => m.agent === a.name);
-        });
+        // Read only: what would have expired by now is shown so, without writing it (the
+        // service's cleanup writes it).
+        const s = store.read();
+        const a = agentById(s, agent.id);
+        expireOut(s, store.now());
+        const mine = s.outbox.filter((m) => sentBy(a, m));
         if (args.message_id !== undefined) {
           const m = mine.find((x) => x.id === args.message_id);
           return m

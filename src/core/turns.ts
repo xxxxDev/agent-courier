@@ -3,7 +3,8 @@
 // auto-approve) restarts the count.
 
 import { LOOP } from "./limits.ts";
-import type { Agent, State } from "./state.ts";
+import type { Agent, InMsg, OutMsg, State } from "./state.ts";
+import { receivedBy, sentBy } from "./agents.ts";
 
 export const turnKey = (pairId: string, remote: string) =>
   `${pairId}/${remote}`;
@@ -15,25 +16,47 @@ export function turns(
   pairId: string,
   remote: string,
 ): number {
-  const since = a.approvedSeq[turnKey(pairId, remote)] ?? 0;
+  const key = turnKey(pairId, remote);
+  const since = a.approvedSeq[key] ?? 0;
   const inbound = s.inbox.filter(
     (m) =>
-      m.agent === a.name &&
+      receivedBy(a, m) &&
       m.pairId === pairId &&
       m.from === remote &&
       m.seq >= since,
   ).length;
   const outbound = s.outbox.filter(
     (m) =>
-      m.agent === a.name &&
+      sentBy(a, m) &&
       m.pairId === pairId &&
       m.to === remote &&
-      (m.status === "queued" ||
-        m.status === "in-flight" ||
-        m.status === "delivered") &&
+      countsOut(m.status) &&
       m.seq >= since,
   ).length;
-  return inbound + outbound;
+  return inbound + outbound + (a.carried?.[key] ?? 0);
+}
+
+/** Whether an outbox message counts toward the loop stop. */
+const countsOut = (status: OutMsg["status"]) =>
+  status === "queued" || status === "in-flight" || status === "delivered";
+
+/**
+ * Called for each message pruning removes: if it counted toward the loop stop (it came or
+ * went since the last approval), the count keeps it, so pruning never starts it again.
+ */
+export function carryPruned(
+  s: State,
+  m: { dir: "in"; msg: InMsg } | { dir: "out"; msg: OutMsg },
+): void {
+  const a =
+    m.dir === "in"
+      ? s.agents.find((x) => receivedBy(x, m.msg))
+      : s.agents.find((x) => sentBy(x, m.msg));
+  if (!a) return;
+  if (m.dir === "out" && !countsOut(m.msg.status)) return;
+  const key = turnKey(m.msg.pairId, m.dir === "in" ? m.msg.from : m.msg.to);
+  if (m.msg.seq < (a.approvedSeq[key] ?? 0)) return;
+  a.carried = { ...a.carried, [key]: (a.carried?.[key] ?? 0) + 1 };
 }
 
 export const loopReached = (
@@ -51,4 +74,6 @@ export function markApproved(
   seq: number,
 ): void {
   a.approvedSeq[turnKey(pairId, remote)] = seq;
+  if (a.carried) delete a.carried[turnKey(pairId, remote)];
+  if (a.askFirst) delete a.askFirst[turnKey(pairId, remote)];
 }

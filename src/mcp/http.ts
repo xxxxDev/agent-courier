@@ -88,9 +88,15 @@ export function createMcpHandler(opts: McpHttpOptions) {
   // concurrent requests never see each other's agent. The token itself stays here.
   const sdk = createSdkHandler(
     (ctx) => {
-      const agent = ctx.authInfo?.clientId;
-      if (!agent) throw new Error("request without an agent");
-      return buildServer(opts.deps, agent, ctx.era !== "legacy");
+      // The request carries the id of the agent its token belonged to when it came in.
+      const id = ctx.authInfo?.clientId;
+      const agent = opts.deps.store.read().agents.find((a) => a.id === id);
+      if (!agent) throw new Error("the agent of this request is gone");
+      return buildServer(
+        opts.deps,
+        { id: agent.id, name: agent.name },
+        ctx.era !== "legacy",
+      );
     },
     {
       legacy: "stateless",
@@ -126,6 +132,12 @@ export function createMcpHandler(opts: McpHttpOptions) {
         return reply(res, 413, "request body too large", {
           connection: "close",
         });
+      // The body may come long after the headers: the agent may have been removed (or made
+      // again with a new token) meanwhile.
+      if (!opts.deps.store.read().agents.some((a) => a.id === agent.id))
+        return reply(res, 401, "unauthorized", {
+          "www-authenticate": "Bearer",
+        });
       // 2025-era JSON-RPC allows batches; one message per request keeps the load per call
       // the same for every client.
       if (body.trimStart().startsWith("["))
@@ -145,7 +157,7 @@ export function createMcpHandler(opts: McpHttpOptions) {
         signal: hangup.signal,
       });
       const response = await sdk.fetch(request, {
-        authInfo: { token: "", clientId: agent.name, scopes: [] },
+        authInfo: { token: "", clientId: agent.id, scopes: [] },
       });
       response.headers.forEach((value, name) => res.setHeader(name, value));
       res.setHeader("x-content-type-options", "nosniff");

@@ -11,8 +11,12 @@ import {
   KEEP_PER_AGENT,
   LEASE_MS,
   MAX_ITEMS,
+  REPLY_LINK_MS,
 } from "./limits.ts";
+import { NOBODY } from "./migrate.ts";
 import { allows } from "./allow.ts";
+import { sentBy } from "./agents.ts";
+import { carryPruned } from "./turns.ts";
 import type { OutMsg, OutStatus, Refusal, State } from "./state.ts";
 
 export interface WireItem {
@@ -41,21 +45,59 @@ export function settleOut(
 
 /** Queued for EXPIRE_MS and not out on a lease: it expires. */
 export function expireOut(s: State, now: number): void {
-  for (const m of s.outbox)
-    if (
-      m.status === "queued" &&
-      !((m.leaseUntil ?? 0) > now) &&
-      Date.parse(m.at) < now - EXPIRE_MS
-    )
-      settleOut(
-        m,
-        "expired",
-        m.handed
-          ? "not confirmed within 24 hours; it may have arrived"
-          : "not taken within 24 hours",
-        now,
-      );
+  for (const m of s.outbox) expireOne(m, now);
 }
+
+/** Settles m as expired if its time is up at `now` (its 24 hours, and any lease, are over). */
+function expireOne(m: OutMsg, now: number): void {
+  if (
+    m.status === "queued" &&
+    !((m.leaseUntil ?? 0) > now) &&
+    Date.parse(m.at) < now - EXPIRE_MS
+  )
+    settleOut(
+      m,
+      "expired",
+      m.handed
+        ? "not confirmed within 24 hours; it may have arrived"
+        : "not taken within 24 hours",
+      // When it expired, not when this ran: the same on every look, whether or not the
+      // cleanup wrote it yet (its 24 hours, or the end of a lease still running then).
+      Math.max(Date.parse(m.at) + EXPIRE_MS, m.leaseUntil ?? 0),
+    );
+}
+
+/**
+ * m is no longer out (refused for now, or the call failed). If its 24 hours are over, it
+ * expires as of when it stopped being out: the end of its lease, or now if that is sooner.
+ * Never earlier, so an expiry shown while the lease ran does not move back.
+ */
+function dropLease(m: OutMsg, now: number): void {
+  if (m.status !== "queued") return;
+  // Without a lease it was not out: its 24 hours alone count, as for expireOut.
+  const until = m.leaseUntil ?? 0;
+  delete m.leaseUntil;
+  if (Date.parse(m.at) < now - EXPIRE_MS)
+    settleOut(
+      m,
+      "expired",
+      m.handed
+        ? "not confirmed within 24 hours; it may have arrived"
+        : "not taken within 24 hours",
+      Math.max(Date.parse(m.at) + EXPIRE_MS, Math.min(now, until)),
+    );
+}
+
+/**
+ * Whether a sent message may have reached the other side, so a reply to it can be real:
+ * handed over and not refused there for good. One still waiting for its receipt, in flight,
+ * expired without one, or delivered may have; one never handed over, or refused, has not.
+ */
+export const mayHaveArrived = (m: OutMsg): boolean =>
+  m.kind === "msg" &&
+  m.handed === true &&
+  m.status !== "refused" &&
+  m.status !== "unsent";
 
 /**
  * A queued message that will not go any more. If it was never handed over, it is unsent.
@@ -129,7 +171,7 @@ export function collect(
       continue;
     }
     if (leasedKeys.has(orderKey(m))) continue;
-    const a = s.agents.find((x) => x.name === m.agent);
+    const a = s.agents.find((x) => sentBy(x, m));
     if (!allows(a, pairId, m.to)) {
       abandon(m, "the agent was closed to that agent", now);
       continue;
@@ -173,11 +215,20 @@ export function settleReceipts(
 ): void {
   for (const r of list) {
     const m = s.outbox.find((x) => x.id === r.id && x.pairId === pairId);
-    if (!m || (m.status !== "queued" && m.status !== "in-flight")) continue;
+    // A receipt counts only for a message that was handed over: one never handed over cannot
+    // have arrived, whatever a receipt says. An expired one that was handed over "may have
+    // arrived": its receipt says which.
+    if (!m || m.handed !== true) continue;
+    if (
+      m.status !== "queued" &&
+      m.status !== "in-flight" &&
+      m.status !== "expired"
+    )
+      continue;
     if (r.ok) settleOut(m, "delivered", null, now);
     else if (r.retry) {
-      if (m.status === "in-flight") continue;
-      delete m.leaseUntil;
+      dropLease(m, now);
+      if (m.status !== "queued") continue;
       m.deferred = true;
       m.reason = remoteReason(r.code);
     } else settleOut(m, "refused", remoteReason(r.code), now);
@@ -185,10 +236,15 @@ export function settleReceipts(
 }
 
 /** The exchange failed: what it carried may go again at once. */
-export function release(s: State, pairId: string, ids: string[]): void {
+export function release(
+  s: State,
+  pairId: string,
+  ids: string[],
+  now: number,
+): void {
   for (const id of ids) {
     const m = s.outbox.find((x) => x.id === id && x.pairId === pairId);
-    if (m?.status === "queued") delete m.leaseUntil;
+    if (m) dropLease(m, now);
   }
 }
 
@@ -220,9 +276,35 @@ export function pruneOut(s: State, now: number): void {
     const m = s.outbox[i]!;
     const n = count.get(m.agent) ?? 0;
     const old = Date.parse(m.resultAt ?? m.at) < now - KEEP_MS;
-    if (m.status !== "queued" && (old || n >= KEEP_PER_AGENT)) continue;
+    if (m.status !== "queued" && (old || n >= KEEP_PER_AGENT)) {
+      carryPruned(s, { dir: "out", msg: m });
+      keepReplyLink(s, m);
+      continue;
+    }
     count.set(m.agent, n + 1);
     kept.push(m);
   }
   s.outbox = kept.toReversed();
+  if (s.replyLinks) s.replyLinks = s.replyLinks.filter((l) => l.until >= now);
+}
+
+/** A message that may still get a reply leaves what the reply needs. */
+function keepReplyLink(s: State, m: OutMsg): void {
+  if (m.kind !== "msg" || m.agentId === undefined || m.agentId === NOBODY)
+    return;
+  // Delivered, or handed over and maybe arrived (in flight, or expired with its receipt
+  // lost): the other side may answer it. The link counts from its result time; a message
+  // left in flight may still arrive within a lease after that (the call that took it was
+  // still out), so for it from the end of that lease.
+  if (!mayHaveArrived(m) || m.answered) return;
+  (s.replyLinks ??= []).push({
+    id: m.id,
+    agentId: m.agentId,
+    pairId: m.pairId,
+    to: m.to,
+    until:
+      Date.parse(m.resultAt ?? m.at) +
+      (m.status === "in-flight" ? LEASE_MS : 0) +
+      REPLY_LINK_MS,
+  });
 }

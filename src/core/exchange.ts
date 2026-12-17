@@ -18,6 +18,8 @@ import {
   collect,
   pruneOut,
   release,
+  expireOut,
+  settleOut,
   settleReceipts,
   type Settled,
   type WireItem,
@@ -33,7 +35,7 @@ import {
   V,
 } from "./wire.ts";
 import { pruneLedger } from "./ledger.ts";
-import type { RefusalCode } from "./reasons.ts";
+import { remoteReason, type RefusalCode } from "./reasons.ts";
 
 export class ExchangeError extends Error {}
 
@@ -76,8 +78,6 @@ export function receive(
   ];
   settleReceipts(s, p.pairId, settled, now);
 
-  for (const [k, at] of Object.entries(s.seen))
-    if (at < now - SEEN_MS) delete s.seen[k];
   const acks: string[] = [];
   const refused: Refusal[] = [];
   for (const raw of env.items) {
@@ -122,10 +122,25 @@ export function receive(
   }
   p.lastContact = new Date(now).toISOString();
   p.lastError = null;
+  prune(s, now);
+  return { acks, refused };
+}
+
+/**
+ * Removes what is kept no longer: read messages 7 days after they arrived (unread ones stay
+ * until read), settled sent messages 7 days after they were settled, beyond 200 of either
+ * per agent, repeat ids after 7 days and idempotency keys after 24 hours. Runs with each
+ * exchange and, in the service, on its own, so it does not wait for an exchange.
+ */
+export function prune(s: State, now: number): void {
+  // Waiting past its 24 hours (and not out on a lease): expired, whether or not anything is
+  // exchanged or anyone looks.
+  expireOut(s, now);
+  for (const [k, at] of Object.entries(s.seen))
+    if (at < now - SEEN_MS) delete s.seen[k];
   pruneIn(s, now);
   pruneOut(s, now);
   pruneLedger(s, now);
-  return { acks, refused };
 }
 
 /**
@@ -202,9 +217,13 @@ export function finishCall(
   answerBody: unknown,
   now: number,
   fresh: string[] = [],
+  call?: { remoteMachineId: string; sent: string[] },
 ): "ok" | "gone" | "removed" {
   const p = pairById(s, pairId);
-  if (!p) return "removed";
+  if (!p) {
+    if (call) settleAfterRevoke(s, pairId, answerBody, now, call);
+    return "removed";
+  }
   if (UnknownPair.safeParse(answerBody).success) {
     // What went for the first time in this very call did not arrive: the other machine
     // answered without taking anything.
@@ -229,15 +248,57 @@ export function finishCall(
   return "ok";
 }
 
+/**
+ * The pairing was revoked here while its call was out. The answer may still carry the other
+ * machine's receipts for what this very call carried: those settle the messages, which are
+ * in flight since the revoke. Nothing else of the answer is taken (no items, no directory),
+ * and only an answer from the machine this call went to counts.
+ */
+function settleAfterRevoke(
+  s: State,
+  pairId: string,
+  answerBody: unknown,
+  now: number,
+  call: { remoteMachineId: string; sent: string[] },
+): void {
+  const parsed = Envelope.safeParse(answerBody);
+  if (
+    !parsed.success ||
+    parsed.data.pairId !== pairId ||
+    parsed.data.from.machineId !== call.remoteMachineId
+  )
+    return;
+  const sent = new Set(call.sent);
+  const { acks, refused } = parsed.data;
+  const list: Settled[] = [
+    ...acks
+      .filter((id) => sent.has(id))
+      .map((id) => ({ id, ok: true as const })),
+    // Refused for now cannot be tried again, the pairing being gone: it stays in flight.
+    ...refused
+      .filter((r) => sent.has(r.id) && !r.retry)
+      .map((r) => ({ id: r.id, code: r.code, ok: false as const })),
+  ];
+  for (const r of list) {
+    const m = s.outbox.find(
+      (x) => x.id === r.id && x.pairId === pairId && x.status === "in-flight",
+    );
+    if (!m) continue;
+    if (r.ok) settleOut(m, "delivered", null, now);
+    else settleOut(m, "refused", remoteReason(r.code), now);
+  }
+}
+
 /** The call failed: what it carried may go again, and the error is shown in status. */
 export function failCall(
   s: State,
   pairId: string,
   sent: string[],
   error: string,
+  now: number,
 ): void {
   const p = pairById(s, pairId);
   if (!p) return;
-  release(s, pairId, sent);
+  release(s, pairId, sent, now);
   p.lastError = error.slice(0, 200);
 }

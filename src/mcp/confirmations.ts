@@ -8,9 +8,12 @@ import { createHash, randomBytes } from "node:crypto";
 import { canonical } from "../core/ledger.ts";
 import { CONFIRM_PER_AGENT, CONFIRM_TTL_MS } from "../core/limits.ts";
 
-export type Taken = "ok" | "unknown" | "expired" | "mismatch";
+export type Taken = "ok" | "unknown" | "expired" | "mismatch" | "answered";
 
-/** What an approval covers: the agent, the tool and its exact arguments. */
+/** How long an approved answer is remembered, so the same answer sent again gets its result. */
+const ANSWERED_MS = 10 * 60_000;
+
+/** What an approval covers: the agent (its id, not its name), the tool and its exact arguments. */
 export const digestOf = (agent: string, tool: string, args: unknown): string =>
   createHash("sha256")
     .update(JSON.stringify([agent, tool, canonical(args)]))
@@ -23,6 +26,11 @@ export class Confirmations {
   readonly #open = new Map<
     string,
     { agent: string; digest: string; until: number; bound: string | undefined }
+  >();
+  /** Approved answers that queued a message: nonce → what it covered and what it queued. */
+  readonly #answered = new Map<
+    string,
+    { digest: string; messageId: string; until: number }
   >();
 
   constructor({
@@ -39,6 +47,8 @@ export class Confirmations {
     const now = this.#now();
     for (const [nonce, c] of this.#open)
       if (c.until <= now) this.#open.delete(nonce);
+    for (const [nonce, c] of this.#answered)
+      if (c.until <= now) this.#answered.delete(nonce);
   }
 
   /**
@@ -70,14 +80,32 @@ export class Confirmations {
    * take(), plus what was bound to the question when it was asked (what the person was
    * shown that the call must still match, such as the pairing a label stood for).
    */
-  takeBound(nonce: string, digest: string): { taken: Taken; bound?: string } {
+  takeBound(
+    nonce: string,
+    digest: string,
+  ): { taken: Taken; bound?: string; messageId?: string } {
     const c = this.#open.get(nonce);
-    if (!c) return { taken: "unknown" };
+    if (!c) {
+      this.#prune();
+      const done = this.#answered.get(nonce);
+      return done && done.digest === digest
+        ? { taken: "answered", messageId: done.messageId }
+        : { taken: "unknown" };
+    }
     this.#open.delete(nonce);
     if (this.#now() >= c.until) return { taken: "expired" };
     if (c.digest !== digest) return { taken: "mismatch" };
     return c.bound === undefined
       ? { taken: "ok" }
       : { taken: "ok", bound: c.bound };
+  }
+
+  /** The approved answer to this question queued messageId. */
+  answered(nonce: string, digest: string, messageId: string): void {
+    this.#answered.set(nonce, {
+      digest,
+      messageId,
+      until: this.#now() + ANSWERED_MS,
+    });
   }
 }

@@ -3,7 +3,7 @@
 import { CourierError } from "../core/errors.ts";
 import { dataDir, exchangeDataDir, StateError, Store } from "../core/state.ts";
 import { UnsafeFileError } from "../core/files.ts";
-import { LockTimeoutError } from "../core/lock.ts";
+import { LockLostError, LockTimeoutError } from "../core/lock.ts";
 import { startService } from "../service/serve.ts";
 import * as cmd from "./commands.ts";
 import { FAILED, runExchange } from "./exchange.ts";
@@ -20,6 +20,8 @@ Usage:
   courier exchange --pair <id>                     answer one exchange (the SSH forced command)
 
   courier agent add <name>                         make an agent token and print its claude mcp add line
+  courier agent token <name>                       make a new token for an agent (the old one stops working)
+  courier agent adopt <name>                       give it the messages from before the update that name it
   courier agent list
   courier agent remove <name>
   courier auto-approve <agent> on|off              send without asking the user (loop limit still asks)
@@ -137,7 +139,8 @@ export async function main(
     if (
       err instanceof StateError ||
       err instanceof UnsafeFileError ||
-      err instanceof LockTimeoutError
+      err instanceof LockTimeoutError ||
+      err instanceof LockLostError
     ) {
       console.error(`courier: ${err.message}`);
       return 1;

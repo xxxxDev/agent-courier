@@ -28,6 +28,14 @@ export const OLD_MS = 24 * 3600_000;
 /** Messages are kept this long after they settle, and at most this many per agent and direction. */
 export const KEEP_MS = 7 * 24 * 3600_000;
 export const KEEP_PER_AGENT = 200;
+/** A message can be answered this long after it arrived. */
+export const REPLY_MS = KEEP_MS;
+/**
+ * After a sent message is removed, what a reply to it needs is kept this long from when it
+ * was delivered: the time the other side may answer, the time its reply may wait, and the
+ * clock difference allowed.
+ */
+export const REPLY_LINK_MS = REPLY_MS + EXPIRE_MS + FUTURE_MS;
 
 /** One exchange: all items together, one item, the whole body. */
 export const BATCH_BYTES = 190 * 1024;

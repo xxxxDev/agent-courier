@@ -2,6 +2,8 @@
 
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { prune } from "../core/exchange.ts";
+import { updateNotes } from "../core/migrate.ts";
 import type { Store } from "../core/state.ts";
 import { Confirmations } from "../mcp/confirmations.ts";
 import { createMcpHandler } from "../mcp/http.ts";
@@ -17,11 +19,15 @@ export interface ServiceOptions {
   callFor?: CallFor;
   poll?: readonly [number, number];
   confirmations?: Confirmations;
+  /** How often to remove what is kept no longer, besides each exchange. */
+  pruneMs?: number;
 }
+
+const PRUNE_MS = 3600_000;
 
 export interface Service {
   port: number;
-  kick: () => void;
+  kick: (pairId?: string) => void;
   close: () => Promise<void>;
 }
 
@@ -40,7 +46,7 @@ export async function startService(opts: ServiceOptions): Promise<Service> {
     store,
     confirmations: opts.confirmations ?? new Confirmations(),
     unknown: new UnknownKeys(store.now),
-    kick: () => loop.kick(),
+    kick: (pairId?: string) => loop.kick(pairId),
     log,
   };
   // The handler needs the port for its Host check; with port 0 it is known after listen.
@@ -61,10 +67,28 @@ export async function startService(opts: ServiceOptions): Promise<Service> {
   port = (server.address() as AddressInfo).port;
   mcp = createMcpHandler({ port, deps, log });
   loop.start();
+  const tidy = () => {
+    try {
+      store.update((s) => prune(s, store.now()));
+    } catch (err) {
+      log(`cleanup failed: ${(err as Error).message}`);
+    }
+  };
+  tidy();
+  try {
+    const s = store.read();
+    for (const a of s.agents)
+      for (const note of updateNotes(s, a)) log(`agent ${a.name}: ${note}`);
+  } catch {
+    // tidy() logged it.
+  }
+  const tidier = setInterval(tidy, opts.pruneMs ?? PRUNE_MS);
+  tidier.unref();
   return {
     port,
-    kick: () => loop.kick(),
+    kick: (pairId?: string) => loop.kick(pairId),
     close: async () => {
+      clearInterval(tidier);
       await loop.stop();
       await mcp?.close();
       server.closeAllConnections();

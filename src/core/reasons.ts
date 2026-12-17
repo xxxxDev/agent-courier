@@ -7,6 +7,8 @@ export const REFUSAL_TEXT = {
   "bad-text": "the text is not allowed there",
   "not-a-reply": "not a reply to a message from this agent",
   "already-answered": "already answered",
+  "not-yet":
+    "it answers a message from before an update there that is not taken back yet",
   hourly: "too many messages this hour",
   unread: "too many messages wait unread for that agent",
   loop: "the two agents have written back and forth too often without a person approving",

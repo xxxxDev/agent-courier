@@ -13,7 +13,11 @@ import {
 } from "./files.ts";
 import { MACHINE_NAME, UUID, newId } from "./ids.ts";
 import { DEFAULT_PORT } from "./limits.ts";
-import { withLock } from "./lock.ts";
+import { LockLostError, withLock } from "./lock.ts";
+import { NOBODY, upgradeLegacy } from "./migrate.ts";
+
+/** A sha256 token hash as every release stores it. */
+const TOKEN_HASH = /^[0-9a-f]{64}$/;
 
 export interface Allow {
   pairId: string;
@@ -21,6 +25,11 @@ export interface Allow {
 }
 
 export interface Agent {
+  /**
+   * Made anew each time an agent is made, so one made again under an old name is not the
+   * old one. State from 2026.12.10 and earlier has none: it is filled in when read.
+   */
+  id: string;
   name: string;
   /** sha256 of the token; the token itself is shown once and never stored. */
   tokenHash: string;
@@ -30,6 +39,21 @@ export interface Agent {
   allow: Allow[];
   /** `<pairId>/<agent>` → the sequence number of the last message a person approved. */
   approvedSeq: Record<string, number>;
+  /**
+   * `<pairId>/<agent>` → messages since that approval that were pruned from the inbox or
+   * outbox: they still count toward the loop stop. Absent in older state (none carried).
+   */
+  carried?: Record<string, number>;
+  /**
+   * `<pairId>/<agent>` → true: the next message to that agent needs a person, whatever the
+   * count. Set when an update could not tie older messages that counted to any agent.
+   */
+  askFirst?: Record<string, true>;
+  /**
+   * Its token stopped working with the update from 2026.12.10 or earlier (migrate.ts); the
+   * user makes a new one with `courier agent token`.
+   */
+  newToken?: true;
 }
 
 export type Transport =
@@ -87,6 +111,11 @@ export interface OutMsg {
   seq: number;
   id: string;
   agent: string;
+  /**
+   * The id of the agent that sent it. Absent in state from 2026.12.10 and earlier until it
+   * is read (migrate.ts); "legacy:nobody" when it cannot be tied to an agent.
+   */
+  agentId?: string;
   pairId: string;
   machine: string;
   to: string;
@@ -104,6 +133,21 @@ export interface OutMsg {
   /** The other machine refused it for now at the last try: it goes after the others. */
   deferred?: boolean;
   approved: boolean;
+  /** A reply to it came. */
+  answered?: boolean;
+}
+
+/**
+ * What remains of a sent message once it is removed, so a reply to it can still be taken
+ * (once): no text, only whom it was between and until when a reply may come.
+ */
+export interface ReplyLink {
+  id: string;
+  agentId: string;
+  pairId: string;
+  to: string;
+  until: number;
+  answered?: boolean;
 }
 
 export interface InMsg {
@@ -113,6 +157,11 @@ export interface InMsg {
   /** The other side's id of the item, for replies and receipts. */
   itemId: string;
   agent: string;
+  /**
+   * The id of the agent it was delivered to. Absent in older state until the update reads
+   * it (migrate.ts); legacy:nobody when it cannot be tied to an agent.
+   */
+  agentId?: string;
   pairId: string;
   machine: string;
   from: string;
@@ -130,6 +179,12 @@ export interface InMsg {
 
 export interface LedgerEntry {
   agent: string;
+  /**
+   * The id of the agent that used the key. Absent for a key used before the update from
+   * 2026.12.10 or earlier (migrate.ts): it counts as used, but what it stood for is not
+   * shown to anyone.
+   */
+  agentId?: string;
   key: string;
   fingerprint: string;
   messageId: string;
@@ -151,6 +206,8 @@ export interface State {
   seen: Record<string, number>;
   ledger: LedgerEntry[];
   nextSeq: number;
+  /** Absent in older state. */
+  replyLinks?: ReplyLink[];
 }
 
 export class StateError extends Error {}
@@ -195,7 +252,7 @@ export function blankState(name: string, port: number): State {
   };
 }
 
-function parseState(raw: string, file: string): State {
+function parseState(raw: string, file: string, now: number): State {
   let s: unknown;
   try {
     s = JSON.parse(raw);
@@ -226,6 +283,57 @@ function parseState(raw: string, file: string): State {
     throw new StateError(
       `${file} is not an agent-courier state file; it was left as it is`,
     );
+  // Every agent must end up with an identity of its own: one without an id gets it from its
+  // token hash (migrate.ts), so that hash must be a real one. A file that breaks this was
+  // not written by any release; it is refused, as it is, rather than guessed at.
+  const agents = (s as State).agents;
+  if (
+    agents.some(
+      (a) =>
+        typeof a !== "object" ||
+        a === null ||
+        (a.id === undefined
+          ? typeof a.tokenHash !== "string" || !TOKEN_HASH.test(a.tokenHash)
+          : typeof a.id !== "string" || a.id === "" || a.id === NOBODY),
+    )
+  )
+    throw new StateError(
+      `${file} has an agent without a usable identity; it was left as it is. Restore a backup, or remove that agent from the file`,
+    );
+  // Commands, deliveries and adopting go by the name: one agent per name.
+  const names = agents.map((a) => a.name);
+  if (
+    names.some((n) => typeof n !== "string" || n === "") ||
+    new Set(names).size !== names.length
+  )
+    throw new StateError(
+      `${file} has an agent without a name of its own; it was left as it is. Restore a backup, or remove that agent from the file`,
+    );
+  // A token belongs to one agent: no real token hash may appear twice, whether its agents
+  // have ids or not (the update would otherwise keep one of them).
+  const noToken = `${file} has an agent without a token of its own; it was left as it is. Restore a backup, or remove that agent from the file`;
+  const held = agents
+    .map((a) => a.tokenHash)
+    .filter((h) => typeof h === "string" && h !== "");
+  if (new Set(held).size !== held.length) throw new StateError(noToken);
+  upgradeLegacy(s as State, now);
+  if (new Set(agents.map((a) => a.id)).size !== agents.length)
+    throw new StateError(
+      `${file} has two agents with the same identity; it was left as it is. Restore a backup, or remove one of them from the file`,
+    );
+  // Each agent has a real token hash, or none at all while it waits for a new token after
+  // the update (several may wait at once). Anything else is refused before any token is
+  // checked.
+  if (
+    !agents.every((a) =>
+      a.tokenHash === ""
+        ? a.newToken === true
+        : typeof a.tokenHash === "string" &&
+          TOKEN_HASH.test(a.tokenHash) &&
+          a.newToken === undefined,
+    )
+  )
+    throw new StateError(noToken);
   return s as State;
 }
 
@@ -263,7 +371,10 @@ export class Store {
     return withLock(this.dir, () => {
       const raw = readPrivate(this.file);
       if (raw !== null)
-        return { state: parseState(raw, this.file), created: false };
+        return {
+          state: parseState(raw, this.file, this.now()),
+          created: false,
+        };
       const state = blankState(name, port);
       this.#write(this.file, JSON.stringify(state));
       return { state, created: true };
@@ -277,7 +388,7 @@ export class Store {
       throw new NotInitializedError(
         `no state in ${this.dir}: run courier init first`,
       );
-    return parseState(raw, this.file);
+    return parseState(raw, this.file, this.now());
   }
 
   /**
@@ -289,9 +400,13 @@ export class Store {
       throw new NotInitializedError(
         `no state in ${this.dir}: run courier init first`,
       );
-    return withLock(this.dir, () => {
+    return withLock(this.dir, (held) => {
       const s = this.read();
       const out = fn(s);
+      if (!held())
+        throw new LockLostError(
+          `the lock on ${this.dir} was taken over before this change was written; nothing was written`,
+        );
       this.#write(this.file, JSON.stringify(s));
       return out;
     });
