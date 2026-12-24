@@ -132,9 +132,10 @@ export function createMcpHandler(opts: McpHttpOptions) {
         return reply(res, 413, "request body too large", {
           connection: "close",
         });
-      // The body may come long after the headers: the agent may have been removed (or made
-      // again with a new token) meanwhile.
-      if (!opts.deps.store.read().agents.some((a) => a.id === agent.id))
+      // The body may come long after the headers: the agent may have been removed, made
+      // again, or given a new token meanwhile (courier agent token keeps its id). So the
+      // token is checked again against the state as it is now, and must still be this agent.
+      if (agentByToken(opts.deps.store.read(), bearer)?.id !== agent.id)
         return reply(res, 401, "unauthorized", {
           "www-authenticate": "Bearer",
         });
