@@ -224,8 +224,9 @@ such lines (`HISTCONTROL=ignorespace` in bash, `setopt HIST_IGNORE_SPACE` in zsh
 agent-courier keeps only a hash of the token. If you lose the token, run
 `courier agent token <name>`: it shows a new token one time and stops the old one. The agent
 keeps its identity, inbox, allow list, auto-approve and counts. Do not remove the agent for
-this: removing deletes its inbox, its allow list and its idempotency records, and its waiting
-messages do not go. An agent added again under the same name is a new agent and gets none of
+this: removing deletes its inbox, its allow list and its idempotency records, its waiting
+messages do not go, and what it sent before an update from 2026.12.10 or earlier can no
+longer be adopted. An agent added again under the same name is a new agent and gets none of
 that back.
 
 Then allow the two agents to talk. Both machines must allow:
@@ -416,7 +417,10 @@ Then, on each machine:
 8. For each agent whose messages from before the update you want it to keep,
    `courier agent adopt <name>`. Until then, `peer_status` and `peer_inbox` do not show them.
    Skip it for a name whose agent you removed and made again, if the messages were for the
-   earlier one: adopting goes by the name and cannot be undone.
+   earlier one: adopting goes by the name and cannot be undone. This holds also for a
+   removal under 2026.12.17. From this release on, removing an agent ends the adoption of
+   its messages from before the update, so one made again under that name cannot take them;
+   to keep them, use `courier agent token`, not remove and add.
 9. Start `courier serve`. When both machines are updated, `courier enable <the other machine>`
    on both. An agent's first send to a peer it knew before the update may ask for your
    approval once, also with auto-approve on. A client that cannot ask, such as Codex CLI, gets

@@ -204,6 +204,13 @@ agents apart, so the update trusts none of it:
   it cannot tell whether they were for this agent or an earlier one of that name, so a user
   who removed and made again an agent of that name before the update should leave them
   unadopted. It cannot be undone, and it does not bring back old idempotency keys.
+- Removing an agent, from the release after 2026.12.17 on, ends this for the sent messages
+  from before the update that name it and are not adopted (a removal under 2026.12.17 did
+  not, so the warning above holds for it): they are marked `retired`, no agent can adopt them any
+  more (also not one made again under that name), a reply to them is refused for good
+  (`not-a-reply`), and a receipt still settles them. Its received ones go with it, as
+  before. Only `courier agent token` keeps the right to adopt. An older release ignores the
+  mark.
 
 Until adopted, a reply to such a message is refused for now (`not-yet`). A machine still
 on the older release keeps such a reply queued and tries again while it stays queued there and
