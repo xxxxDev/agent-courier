@@ -142,7 +142,8 @@ Pairing code: ABCD-EFGH-IJKL-MNOP-QRST
 - The pairing id after `--pair` is fixed now. Each new code has a new id, so use the line of
   the code that you give to machine A.
 - After machine A has joined, `courier status` shows the line again for each pairing on the
-  answering side. Before that, the pairing does not exist yet: keep the printed line.
+  answering side, after the label `authorized_keys:` and with the same key placeholder.
+  Before that, the pairing does not exist yet: keep the printed line.
 
 ## 5. Allow the key on machine B, with its forced command
 
@@ -566,15 +567,33 @@ So once the older machine is paused or updated, do not wait for such a reply: ha
 as in [After the update](#after-the-update).
 
 The line in `authorized_keys` holds the absolute paths of `node` and of the checkout. After you
-upgrade Node (with nvm, Homebrew or mise the path changes) or move the checkout, take the new
-line from `courier status` on machine B and replace the old one in `~/.ssh/authorized_keys`.
+upgrade Node (with nvm, Homebrew or mise the path changes) or move the checkout, make a new
+line for each pairing that machine B answers, and replace that pairing's line in
+`~/.ssh/authorized_keys` on machine B:
+
+1. On machine B, run `courier status` with the `node` and the checkout the line should use,
+   and with the original data directory (the same `COURIER_HOME`, if you set one). The
+   template for each pairing starts after `authorized_keys:`; the paths in it come from the
+   `node`, checkout and `COURIER_HOME` of that run. Check them in the template: `HOME=`,
+   `COURIER_HOME=` (if any), the path of `node` and of `bin/courier.js`. If one is not what
+   the line should use (for example `courier` on your `PATH` still runs the old checkout),
+   stop and run it again with the right ones.
+2. Find the template of this pairing, and check the id after `--pair` against the line in
+   `authorized_keys`. If they differ, stop and check which pairing that line is for.
+3. Drop the `authorized_keys:` label. Replace `<public key of machine-a>` (the name differs
+   per pairing) with the dedicated public key that this pairing's line already uses: the same
+   key, not another pairing's. If you cannot tell which key that is, stop.
+4. Keep the rest as the template prints it: the command with its quotes, the pairing id and
+   `restrict`. Replace only this pairing's line, as in
+   [step 5](#5-allow-the-key-on-machine-b-with-its-forced-command), and leave the other lines
+   as they are.
 
 Lines made by v2026.11.11 and earlier start without `/usr/bin/env -i`. Replace them the same
-way, with the line from `courier status` on machine B: only the new line keeps variables such
-as `NODE_OPTIONS` away from `node`. Until then, an old line still exchanges with the default
-data directory. With a `COURIER_HOME` in an old line, the exchange fails until you replace
-it: under SSH without `env -i`, `courier exchange` takes neither `COURIER_HOME` nor `HOME`
-from the environment, because the client may have set them.
+way: only the new line keeps variables such as `NODE_OPTIONS` away from `node`. Until then, an
+old line still exchanges with the default data directory. With a `COURIER_HOME` in an old
+line, the exchange fails until you replace it: under SSH without `env -i`, `courier exchange`
+takes neither `COURIER_HOME` nor `HOME` from the environment, because the client may have set
+them.
 
 With two instances on one machine (see [On one machine](#on-one-machine)), the paths are kept
 in the pairing on A, and no command changes them. `courier status` on A then shows
