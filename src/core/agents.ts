@@ -7,6 +7,7 @@ import { AGENT_NAME, TOKEN, newId, newToken, sha256 } from "./ids.ts";
 import { MAX_AGENTS } from "./limits.ts";
 import type { Agent, InMsg, OutMsg, State } from "./state.ts";
 import { abandon } from "./outbox.ts";
+import { adoptableOut } from "./migrate.ts";
 
 export function checkAgentName(name: string): string {
   if (!AGENT_NAME.test(name))
@@ -82,12 +83,17 @@ export function newAgentToken(s: State, name: string): string {
   return token;
 }
 
-/** Removes the agent: its token stops working and what it queued is settled as unsent. */
+/**
+ * Removes the agent: its token stops working and what it queued is settled as unsent. What
+ * was sent before the update under its name and not adopted can no longer be adopted, by an
+ * agent made again under that name either; a receipt still settles it.
+ */
 export function removeAgent(s: State, name: string, now: number): void {
   const a = findAgent(s, name);
   for (const m of s.outbox)
     if (sentBy(a, m) && m.status === "queued")
       abandon(m, "the agent was removed", now);
+    else if (adoptableOut(m, name)) m.retired = true;
   s.agents = s.agents.filter((x) => x !== a);
   s.inbox = s.inbox.filter((m) => m.agent !== name);
   // Its keys go; one from before the update (no agent id) stays used until it lapses.

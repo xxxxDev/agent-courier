@@ -135,6 +135,12 @@ export interface OutMsg {
   approved: boolean;
   /** A reply to it came. */
   answered?: boolean;
+  /**
+   * For a message from before the update that no agent adopted ("legacy:nobody"): the agent
+   * of its name was removed after the update, so no agent can adopt it any more, nor take a
+   * reply to it. A receipt still settles it.
+   */
+  retired?: boolean;
 }
 
 /**

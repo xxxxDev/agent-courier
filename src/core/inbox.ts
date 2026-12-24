@@ -14,7 +14,7 @@ import { receivedBy, sentBy } from "./agents.ts";
 import { newId } from "./ids.ts";
 import type { RefusalCode } from "./reasons.ts";
 import { textProblem } from "./text.ts";
-import { NOBODY } from "./migrate.ts";
+import { adoptableOut, NOBODY } from "./migrate.ts";
 import { carryPruned, loopReached } from "./turns.ts";
 import { mayHaveArrived, type WireItem } from "./outbox.ts";
 import type { Agent, InMsg, Pair, State } from "./state.ts";
@@ -62,13 +62,13 @@ export function deliver(
     if (!orig) {
       // Its message is from before the update and waits for the user to adopt it
       // (`courier agent adopt`): not yet, rather than never. The other side tries again
-      // until its own 24 hours are up.
+      // until its own 24 hours are up. One whose agent of that name was removed after the
+      // update can no longer be adopted, so it takes no reply.
       const waiting = s.outbox.find(
         (m) =>
           m.id === it.replyTo &&
           m.pairId === p.pairId &&
-          m.agentId === NOBODY &&
-          m.agent === a.name &&
+          adoptableOut(m, a.name) &&
           m.to === it.from &&
           mayHaveArrived(m),
       );

@@ -24,7 +24,7 @@
 import { createHash } from "node:crypto";
 import { abandon } from "./outbox.ts";
 import { turnKey } from "./turns.ts";
-import type { Agent, State } from "./state.ts";
+import type { Agent, OutMsg, State } from "./state.ts";
 
 /** Marks a message from before the update that no agent has adopted. */
 export const NOBODY = "legacy:nobody";
@@ -86,6 +86,13 @@ export function upgradeLegacy(s: State, now: number): void {
 }
 
 /**
+ * A sent message from before the update that the agent of this name may still adopt: not one
+ * whose agent of that name was removed after the update (removeAgent retires those).
+ */
+export const adoptableOut = (m: OutMsg, name: string): boolean =>
+  m.agentId === NOBODY && m.agent === name && m.retired !== true;
+
+/**
  * Gives the messages from before the update that name this agent to it: the user says this
  * agent is the one they were for. The approval asked for in their place stays: some of them
  * may be gone by now and no longer count.
@@ -94,7 +101,7 @@ export function adopt(s: State, a: Agent): { sent: number; received: number } {
   let sent = 0;
   let received = 0;
   for (const m of s.outbox)
-    if (m.agentId === NOBODY && m.agent === a.name) {
+    if (adoptableOut(m, a.name)) {
       m.agentId = a.id;
       sent++;
     }
@@ -108,7 +115,7 @@ export function adopt(s: State, a: Agent): { sent: number; received: number } {
 
 /** Messages from before the update that name this agent and wait to be adopted. */
 export const unadopted = (s: State, name: string): number =>
-  s.outbox.filter((m) => m.agentId === NOBODY && m.agent === name).length +
+  s.outbox.filter((m) => adoptableOut(m, name)).length +
   s.inbox.filter((m) => m.agentId === NOBODY && m.agent === name).length;
 
 /** What the user still has to do for this agent after the update from 2026.12.10 or earlier. */
