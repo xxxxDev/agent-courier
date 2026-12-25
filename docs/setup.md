@@ -329,7 +329,7 @@ combination.
 | `courier agent list`                   | Agents, auto-approve, unread count and allowed agents                                                |
 | `courier agent token <name>`           | A new token, shown once; the old one stops working. Inbox, allow list and settings stay              |
 | `courier agent adopt <name>`           | After an update from 2026.12.10 or earlier: gives the agent the messages from before that name it    |
-| `courier agent remove <name>`          | Deletes the agent, its inbox and allow list. Waiting messages become `unsent` (or `in-flight`)       |
+| `courier agent remove <name>`          | Deletes agent, inbox and allow list. Ends adoption. Waiting sends become `unsent` or `in-flight`     |
 | `courier auto-approve <agent> on\|off` | Sends without your approval. The loop limit still asks                                               |
 | `courier allow` / `disallow`           | Changes who can talk. Both machines must allow. `disallow` settles what waits for that agent at once |
 | `courier pause <machine>`              | Stops the pairing. Waiting messages become `unsent` (or `in-flight`)                                 |
@@ -337,6 +337,10 @@ combination.
 | `courier revoke <machine>`             | Removes the pairing. Waiting messages become `unsent` (or `in-flight`)                               |
 
 To revoke the link fully, also remove the key line from `~/.ssh/authorized_keys` on machine B.
+
+If you updated from 2026.12.10 or earlier, you may still have sent messages to adopt.
+Starting with 2026.12.24, removing the agent permanently ends that option for its messages,
+even if you reuse the name. If you only need a new token, use `courier agent token <name>`.
 
 ## Update
 
@@ -419,9 +423,9 @@ Then, on each machine:
    `courier agent adopt <name>`. Until then, `peer_status` and `peer_inbox` do not show them.
    Skip it for a name whose agent you removed and made again, if the messages were for the
    earlier one: adopting goes by the name and cannot be undone. This holds also for a
-   removal under 2026.12.17. From this release on, removing an agent ends the adoption of
-   its messages from before the update, so one made again under that name cannot take them;
-   to keep them, use `courier agent token`, not remove and add.
+   removal under 2026.12.17. Starting with 2026.12.24, removing an agent prevents anyone
+   from adopting its remaining unadopted sent messages, even if you reuse the name.
+   To replace a lost token and keep the agent's messages, use `courier agent token <name>`.
 9. Start `courier serve`. When both machines are updated, `courier enable <the other machine>`
    on both. An agent's first send to a peer it knew before the update may ask for your
    approval once, also with auto-approve on. A client that cannot ask, such as Codex CLI, gets

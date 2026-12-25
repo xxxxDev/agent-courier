@@ -22,8 +22,8 @@ Only what was tested is listed.
 
 | Client and tested versions            | MCP version | Shows agent-courier's question                         | Auto-approve | Its own question before a call | Run without a screen                                                                                                                                  | Token kept in                                                      |
 | ------------------------------------- | ----------- | ------------------------------------------------------ | ------------ | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| Claude Code 2.1.295, 2.1.311, 2.1.322 | 2026-07-28  | Yes, with the whole text under Send                    | Not needed   | None                           | `claude -p` cannot answer, so the send is refused; with auto-approve on, it goes without anyone seeing it                                             | Its configuration, `~/.claude.json` with the default (local) scope |
-| Codex CLI 0.167.1                     | 2025-06-18  | No: the send is refused ("this client cannot ask")     | Needed       | Recipient and text             | `codex exec` blocks the send unless `default_tools_approval_mode = "approve"`; with that and auto-approve on, nobody sees the message                 | The environment variable named in `bearer_token_env_var`           |
+| Claude Code 2.1.295, 2.1.311, 2.1.322 | 2026-07-28  | Yes, with the whole text under Send                    | Not needed   | None in these tests            | `claude -p` cannot answer, so the send is refused; with auto-approve on, it goes without anyone seeing it                                             | Its configuration, `~/.claude.json` with the default (local) scope |
+| Codex CLI 0.167.1                     | 2025-06-18  | No: the send is refused ("this client cannot ask")     | Needed       | To + text (reply: ID + text)   | `codex exec` blocks the send unless `default_tools_approval_mode = "approve"`; with that and auto-approve on, nobody sees the message                 | The environment variable named in `bearer_token_env_var`           |
 | Antigravity CLI 1.5.5                 | 2026-07-28  | No: it declines at once, in its interactive screen too | Needed       | Tool name only                 | `agy -p` denies the tool call itself, so nothing is sent; with `--dangerously-skip-permissions` and auto-approve on, it goes without anyone seeing it | `~/.gemini/config/mcp_config.json`                                 |
 
 On one machine, these three were tested in every combination, the same client on both sides
@@ -32,6 +32,10 @@ machines (macOS on Apple silicon and on Intel, over SSH), Claude Code, Codex CLI
 Antigravity CLI on one each sent to Codex CLI and Antigravity CLI on the other, and each reply
 came back. Claude Code showing agent-courier's question was tested between two machines with
 2.1.295 and 2.1.311.
+
+In a separate interactive test with agent-courier 2026.12.24, Claude Code and Codex CLI
+exchanged questions and replies in both directions over SSH. Both Macs ran Claude Code
+2.1.358. The MacBook Pro ran Codex CLI 0.180.0 and the Intel Mac mini ran 0.167.1.
 
 How the approval question looks depends on the client version:
 
@@ -76,10 +80,19 @@ bearer_token_env_var = "COURIER_TOKEN"
 exclude = ["COURIER_TOKEN"]
 ```
 
-- Codex CLI cannot show agent-courier's question, so turn on `courier auto-approve` for its agent.
-- In its interactive screen, Codex CLI 0.167.1 asks before each call and shows the recipient and
-  the text. Allow sends the message; Cancel sends nothing. With auto-approve on, that question
-  is the only check by a person.
+- In interactive tests, Codex CLI 0.167.1 and 0.180.0 could not show agent-courier's form.
+  With auto-approve off, agent-courier refused the send even after **Allow** in Codex.
+- Reading messages does not need auto-approve. To send or reply from these versions, run
+  `courier auto-approve <agent> on`, but only if you want to skip agent-courier's own question
+  for every message from that agent. It is a setting of the agent, not of one call: it stays on
+  until you run `courier auto-approve <agent> off` (see [Auto-approve](#auto-approve)).
+- Both versions showed the recipient and text for `peer_send`. For `peer_reply`, 0.167.1
+  showed the message ID and full reply text but omitted the recipient. Match the ID to the
+  original message in `peer_inbox` before you decide. Cancel if you cannot verify it.
+- With auto-approve on, Codex's tool prompt was the only human check in these tests. Decide on
+  each call: do not choose **Allow for this session** or **Always allow**. **Allow** lets the
+  call proceed; it does not mean that the message arrived (`peer_status` shows that).
+  **Cancel** sends nothing.
 - In `codex exec`, sends are blocked unless you set `default_tools_approval_mode = "approve"`
   in the `mcp_servers.courier` section. With that setting and auto-approve on, no person sees a
   message before it goes.
@@ -313,6 +326,9 @@ The whole text is the description of the **Send** field, under it:
 This question lapses after 60 s; a later answer does nothing.
 ```
 
+- On a MacBook Pro with Claude Code 2.1.358 in manual permission mode, Claude Code first
+  asked to run the tool. The agent-courier form came next. Check the recipient and the
+  full text, set **Send** to **Yes**, then choose **Accept** within 60 seconds.
 - Claude Code shows the first 4 lines of a question's message and folds the rest, but it shows
   a field's description in full. Thus the text is in the field, not in the message. When the
   loop warning would make the message longer than 4 lines, it joins the first line.
@@ -343,6 +359,11 @@ This question lapses after 60 s; a later answer does nothing.
 after 12 messages back and forth with one agent without an approval, the next send asks you
 again. Your approval starts the count again. The receiving machine keeps its own count (see
 [Approvals](#approvals)).
+
+The setting is for the whole agent and stays on until you run `courier auto-approve <agent> off`.
+After that, agent-courier asks before each message again, and a client that cannot ask is
+refused. `on` also clears the one question that an update from 2026.12.10 or earlier leaves for
+that agent (see below), for all its peers. It does not start the count of 12 again.
 
 A client that cannot ask, such as Codex CLI or Antigravity CLI, has its sends refused at the
 limit. To start the count again, approve one send for that agent from a client that can ask,

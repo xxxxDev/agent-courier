@@ -76,9 +76,14 @@ agent 傳送任何東西之前，Claude Code 會先問你，全文放在 **Send*
 這些是兩台用不同 Claude 帳號、以 SSH 連線的機器上的真實畫面。
 
 Codex CLI 和 Antigravity CLI 不會顯示這個問題。對它們的 agent 開了自動核准之後，
-它們會在互動介面裡、呼叫前自己問你。Codex CLI 會列出收件者和訊息內容：
+它們會在互動介面裡、呼叫前自己問你。
+呼叫 `peer_send` 時，Codex CLI 會列出收件者和訊息內容：
 
 <p align="center"><img src="docs/assets/codex-approval.png" alt="Codex CLI 詢問：要允許 courier MCP 伺服器執行 peer_send 嗎？列出 idempotency key、訊息內容和收件者 machine-b/helper，並有 Allow 和 Cancel" width="760"></p>
+
+呼叫 `peer_reply` 時，實測 0.167.1 會顯示原訊息的 ID 和回覆全文，但沒有列出收件者。
+核准前請先在 `peer_inbox` 用 ID 核對原訊息，無法確認就取消。
+**Allow** 只是允許這次呼叫，不代表訊息已送達。
 
 Antigravity CLI 只顯示工具名稱：
 
@@ -95,7 +100,8 @@ Antigravity CLI 只顯示工具名稱：
   要在哪台機器上確認傳送，那台就用 2.1.311 以上。
   2.1.295 也能用，但確認問題裡的長行會被截斷。
 - Codex CLI 0.167.1 和 Antigravity CLI 1.5.5 也能連上，單機和跨機都測過。兩者都不會顯示
-  agent-courier 的確認問題，所以要對它們的 agent 開 `courier auto-approve`。
+  agent-courier 的確認問題，所以要從它們傳送，就得對它們的 agent 開 `courier auto-approve`。
+  這個設定對整個 agent 有效，直到你關閉為止。只讀訊息不需要開。
   開了之後，在互動介面裡它們呼叫工具前會自己問你，Codex CLI 還會顯示訊息內容。
   無介面執行、又關掉它們自己的核准時，訊息會在沒人看過的情況下送出。
   請看 [docs/mcp.md](docs/mcp.md#connect-a-client)。
