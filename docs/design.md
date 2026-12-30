@@ -126,8 +126,21 @@ The envelope (version 1):
 - **Pairing request.** `{ "v": 1, "pair": { "code", "machineId", "name" } }` goes over the same
   transport. The answer is `{ "v": 1, "pair": { "ok": true, "pairId", "machineId", "name" } }`
   or `{ "v": 1, "pair": { "ok": false, "reason" } }`.
+- **Pairing check.** A caller that already has 20 pairings can only pair again with a machine it
+  is paired with. So it first asks which machine holds the code:
+  `{ "v": 1, "pairCheck": { "code", "machineId" } }`, answered with
+  `{ "v": 1, "pairCheck": { "ok": true, "machineId" } }` or `{ "ok": false, "reason" }` in its
+  place. The check uses no code up and makes or drops no pairing; a wrong code still spends one
+  of the five tries. The pairing request that follows checks everything again. If the machine is
+  a new one, `join` stops there. An older answering machine does not know the check and answers
+  `exchange failed` without a change, as any does for the key of another code; `join` then stops
+  too, and never sends the pairing request instead. With fewer than 20 pairings there is no
+  check, so older machines pair as before. `join` stops after the check if the caller's own
+  machine id changed meanwhile. It writes no pairing if that id changed before the write, or if
+  the pairing answer names another machine than the check did.
 - **Binding.** The forced command is `courier exchange --pair <id>`. It refuses a pair
-  request unless the open code was made for that id, and an envelope for any other pairing.
+  request or a pairing check unless the open code was made for that id, and an envelope for any
+  other pairing.
 - **Budget.** Items fill an envelope only up to 190 KB in all, after the directory, the acks
   and the refusals, and at most 100 items. The answer is checked against 256 KB before the
   state is written.

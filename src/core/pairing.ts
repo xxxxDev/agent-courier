@@ -12,7 +12,7 @@ import {
   MAX_PAIRS,
 } from "./limits.ts";
 import { closePair } from "./outbox.ts";
-import type { Pair, State, Transport } from "./state.ts";
+import type { Invite, Pair, State, Transport } from "./state.ts";
 
 export function checkMachineName(name: string): string {
   if (!MACHINE_NAME.test(name))
@@ -99,16 +99,19 @@ function dropPairsWith(s: State, remoteMachineId: string, now: number): void {
     revokePair(s, p, "paired again", now);
 }
 
+export interface CodeRefused {
+  ok: false;
+  reason: "no-open-code" | "wrong-code" | "bad-request";
+}
 export type RedeemResult =
-  | { ok: true; pairId: string; machineId: string; name: string }
-  | { ok: false; reason: "no-open-code" | "wrong-code" | "bad-request" };
+  { ok: true; pairId: string; machineId: string; name: string } | CodeRefused;
 
-/** The answering side, on a pair request: a wrong code spends one of five tries. */
-export function redeem(
+/** The open code this request may use now. A wrong code spends one of five tries. */
+function inviteFor(
   s: State,
-  req: { code: string; machineId: string; name: string },
+  req: { code: string; machineId: string },
   now: number,
-): RedeemResult {
+): { ok: true; inv: Invite } | CodeRefused {
   s.invites = s.invites.filter(
     (x) => x.expires > now && x.tries < INVITE_TRIES,
   );
@@ -126,6 +129,31 @@ export function redeem(
     MAX_PAIRS
   )
     return { ok: false, reason: "bad-request" };
+  return { ok: true, inv };
+}
+
+/**
+ * The answering side, on a pair check: which machine this is, for a caller with the open
+ * code. The code stays open and no pairing is made or dropped; redeem checks it all again.
+ */
+export function checkCode(
+  s: State,
+  req: { code: string; machineId: string },
+  now: number,
+): { ok: true; machineId: string } | CodeRefused {
+  const r = inviteFor(s, req, now);
+  return r.ok ? { ok: true, machineId: s.machineId } : r;
+}
+
+/** The answering side, on a pair request: uses the code up and makes the pairing. */
+export function redeem(
+  s: State,
+  req: { code: string; machineId: string; name: string },
+  now: number,
+): RedeemResult {
+  const open = inviteFor(s, req, now);
+  if (!open.ok) return open;
+  const { inv } = open;
   s.invites = [];
   dropPairsWith(s, req.machineId, now);
   const want =
@@ -143,6 +171,25 @@ export function redeem(
   );
   s.pairs.push(p);
   return { ok: true, pairId: p.pairId, machineId: s.machineId, name: s.name };
+}
+
+/**
+ * The calling side, before the other machine takes its code: the label is free, and there is
+ * room, or the other machine (once known) is one already paired, which this replaces.
+ */
+export function checkRoom(
+  s: State,
+  name: string,
+  remoteMachineId?: string,
+): "room" | "full" {
+  if (s.pairs.some((p) => p.name === name))
+    throw invalid(
+      `another pairing is named ${name}; choose another --name or revoke it first`,
+    );
+  return s.pairs.length < MAX_PAIRS ||
+    s.pairs.some((p) => p.remoteMachineId === remoteMachineId)
+    ? "room"
+    : "full";
 }
 
 /** The calling side, once the other machine took its code. */

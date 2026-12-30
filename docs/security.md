@@ -72,7 +72,8 @@ programs that run as your own user on the same machine: refer to
 - **Pairing:** A one-time code of 100 random bits. It works for 10 minutes, one time. Five wrong
   codes cancel it. 10 codes an hour at most. The code is stored only as a hash. The pairing id
   is fixed when the code is made, and only the key whose forced command names that id can
-  redeem the code.
+  redeem the code. A caller with all its 20 pairings in use first asks, with the same key and
+  code, which machine it is; that tells only the machine id, which redeeming tells too.
 - **Pairing state:** A pairing starts off. Each machine enables it with its own command.
 
 ## Trust between machines

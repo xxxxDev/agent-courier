@@ -14,11 +14,12 @@ import {
 } from "../core/agents.ts";
 import { allow, disallow } from "../core/allow.ts";
 import { expireOut } from "../core/outbox.ts";
-import { CourierError, invalid } from "../core/errors.ts";
+import { conflict, CourierError, invalid, limit } from "../core/errors.ts";
 import { unread } from "../core/inbox.ts";
 import {
   addCallerPair,
   checkMachineName,
+  checkRoom,
   createInvite,
   enablePair,
   findPair,
@@ -29,7 +30,8 @@ import {
 } from "../core/pairing.ts";
 import { adopt, unadopted, updateNotes } from "../core/migrate.ts";
 import type { State, Store, Transport } from "../core/state.ts";
-import { PairAnswer, V } from "../core/wire.ts";
+import { MAX_PAIRS } from "../core/limits.ts";
+import { PairAnswer, PairCheckAnswer, V } from "../core/wire.ts";
 import {
   checkTransport,
   type Call,
@@ -229,6 +231,41 @@ const PAIR_REFUSED: Record<string, string> = {
   "bad-request": "the other machine refused the pairing",
 };
 
+/** After a join whose outcome is not certain at both ends. */
+const UNSURE =
+  "The code may have been used. Do not try again yet: run courier status on both machines and compare (docs/setup.md, If a join ends without a clear result)";
+
+/** Which machine holds this code, asked without using the code up. */
+async function askMachine(
+  call: Call,
+  code: string,
+  machineId: string,
+): Promise<string> {
+  const full = `at most ${MAX_PAIRS} pairings: this machine has them all, so it must first know whether the other machine is one of them`;
+  let raw: unknown;
+  try {
+    raw = await call({ v: V, pairCheck: { code, machineId } });
+  } catch (err) {
+    throw limit(
+      `${full}, and it got no answer (${(err as Error).message}). The code was not used. Look at the other machine first: it may be unreachable; its authorized_keys may still have the line of another code (each code has its own); the code may be used, replaced or cancelled (courier status there shows an open one); or its agent-courier is too old to say which machine it is, and needs an update. Then join again`,
+      false,
+    );
+  }
+  const r = PairCheckAnswer.safeParse(raw);
+  if (!r.success)
+    throw limit(
+      `${full}, and its answer is not in the expected format. The code was not used`,
+      false,
+    );
+  const said = r.data.pairCheck;
+  if (!said.ok)
+    throw new CourierError(
+      "denied",
+      PAIR_REFUSED[said.reason] ?? "the other machine refused the pairing",
+    );
+  return said.machineId;
+}
+
 export async function join(ctx: Ctx, argv: string[]): Promise<void> {
   const usage =
     "courier join <code> --name <label> (--ssh-host <alias> --ssh-config <file> | --command <json array>)";
@@ -279,11 +316,25 @@ export async function join(ctx: Ctx, argv: string[]): Promise<void> {
   } else throw new UsageError(`usage: ${usage}`);
 
   const s = ctx.store.read();
-  if (s.pairs.some((x) => x.name === name))
-    throw invalid(
-      `another pairing is named ${name}; choose another --name or revoke it first`,
-    );
+  const room = checkRoom(s, name);
   const call = (ctx.callFor ?? ((t: Transport) => transportCall(t)))(transport);
+  let checkedId: string | undefined;
+  if (room === "full") {
+    // Only a machine already paired here can still join (it replaces its pairing). Which
+    // machine it is must be known before it takes the code.
+    checkedId = await askMachine(call, code!, s.machineId);
+    // As it is now: this state may be another machine's, and pairings may have come or gone.
+    const latest = ctx.store.read();
+    if (latest.machineId !== s.machineId)
+      throw conflict(
+        "the machine id in the state here changed during the join, so it stopped before the pairing request. The code was not used and nothing changed on the other machine. Run courier status here, then join again",
+      );
+    if (checkRoom(latest, name, checkedId) === "full")
+      throw limit(
+        `at most ${MAX_PAIRS} pairings, and that machine is not one of them. Its code was not used and nothing changed there. To make room, choose a pairing you no longer need (courier status) and run courier revoke <machine>, then join again with the same code while it is open`,
+        false,
+      );
+  }
   let raw: unknown;
   try {
     raw = await call({
@@ -293,14 +344,14 @@ export async function join(ctx: Ctx, argv: string[]): Promise<void> {
   } catch (err) {
     throw new CourierError(
       "unreachable",
-      `could not reach the other machine: ${(err as Error).message}`,
+      `could not reach the other machine, or its answer was lost: ${(err as Error).message}. ${UNSURE}`,
     );
   }
   const r = PairAnswer.safeParse(raw);
   if (!r.success)
     throw new CourierError(
       "unreachable",
-      "the other machine's answer is not in the expected format",
+      `the other machine's answer is not in the expected format. ${UNSURE}`,
     );
   if (!r.data.pair.ok)
     throw new CourierError(
@@ -309,19 +360,35 @@ export async function join(ctx: Ctx, argv: string[]): Promise<void> {
         "the other machine refused the pairing",
     );
   const answer = r.data.pair;
-  ctx.store.update((st) =>
-    addCallerPair(
-      st,
-      {
-        pairId: answer.pairId,
-        remoteMachineId: answer.machineId,
-        remoteName: answer.name,
-        name,
-        transport,
-      },
-      ctx.store.now(),
-    ),
-  );
+  try {
+    ctx.store.update((st) => {
+      // Before anything is replaced: both are still the machines that this join began with.
+      if (st.machineId !== s.machineId)
+        throw conflict(
+          "the machine id in the state here changed during the join",
+        );
+      if (checkedId !== undefined && answer.machineId !== checkedId)
+        throw conflict(
+          "the answer came from another machine than the one that the check found",
+        );
+      addCallerPair(
+        st,
+        {
+          pairId: answer.pairId,
+          remoteMachineId: answer.machineId,
+          remoteName: answer.name,
+          name,
+          transport,
+        },
+        ctx.store.now(),
+      );
+    });
+  } catch (err) {
+    throw new CourierError(
+      err instanceof CourierError ? err.kind : "conflict",
+      `the other machine took the code, but the pairing could not be confirmed here: ${(err as Error).message}. ${UNSURE}`,
+    );
+  }
   ctx.out(`Paired with ${name}. Now enable the pairing on both machines:`);
   ctx.out(`  here:              courier enable ${name}`);
   ctx.out(

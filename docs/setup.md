@@ -187,6 +187,42 @@ courier join ABCD-EFGH-IJKL-MNOP-QRST --name machine-b \
   --ssh-host courier-b --ssh-config ~/.ssh/courier-b.config
 ```
 
+If machine A already has 20 pairings, it can only join a machine that it is paired with, under
+a name not in use (the new pairing replaces the old one and has to be enabled again). For any
+other machine, `join` stops before the code is used: revoke a pairing that you no longer need
+on machine A (`courier status`, then `courier revoke`), and join again. It also stops if
+machine B gives no answer. Then look at machine B before you revoke anything: it cannot be
+reached, its `authorized_keys` still has the line of an earlier code, the code is no longer open
+(`courier status` there shows an open one), or it runs release 2026.12.24 or older, which cannot
+say which machine it is (update it). An open code stays open for its 10 minutes.
+
+### If a join ends without a clear result
+
+`join` changes two machines, one after the other. If the connection breaks after machine B took
+the code, or machine A cannot write its state, machine B can have a pairing that machine A does
+not have. `join` then says that the code may have been used. Do not repeat it at once, and
+revoke nothing before you looked at both machines:
+
+1. Run `courier status` on both machines. On machine B, look for an open pairing code in the
+   first line, and for machine A under `Paired machines`. The pairing id is after `--pair` in
+   its `authorized_keys:` line; compare it with the line that `courier pair` printed for this
+   code. On machine A, look for the name that you gave to `join`.
+2. Then:
+   - Machine B still shows the open code, and no pairing with that id: the code was not used.
+     Correct the connection and run the same `join` again.
+   - Both show the new pairing: the join is complete. Go on with step 7.
+   - Only machine B shows it: the pairing is one-sided. It is not enabled, so no messages flow.
+     To finish, make a new code on machine B, put its line in `authorized_keys` in place of the
+     one before, and join again: the new pairing replaces the one-sided one. If you do not want
+     the pairing, run `courier revoke` on machine B for that name and remove its key line.
+   - Machine B shows neither the code nor a pairing with that id: the code expired or was
+     replaced. Make a new code.
+3. If you were pairing the same machine again, machine B already dropped the earlier pairing
+   when it took the code. Machine A still lists the earlier one, but it no longer works
+   (`courier status` there shows an error after the next exchange). A new join replaces it too.
+
+If the two machines show something else, change nothing and compare the whole output first.
+
 ## 7. Enable on both machines
 
 The pairing starts off. Each machine enables it with its own name for the other machine:

@@ -20,6 +20,24 @@ export const PairRequest = z.strictObject({
   }),
 });
 
+/**
+ * Asks which machine holds the open code, without using it up. A caller that already has all
+ * its pairings asks first, to know whether this one replaces one of them. A release that
+ * does not know it answers like any bad request: the exchange fails and nothing changes.
+ */
+export const PairCheckRequest = z.strictObject({
+  v: z.literal(V),
+  pairCheck: z.strictObject({ code: z.string().max(64), machineId: uuid }),
+});
+
+export const PairCheckAnswer = z.strictObject({
+  v: z.literal(V),
+  pairCheck: z.union([
+    z.strictObject({ ok: z.literal(true), machineId: uuid }),
+    z.strictObject({ ok: z.literal(false), reason: z.string().max(64) }),
+  ]),
+});
+
 export const PairAnswer = z.strictObject({
   v: z.literal(V),
   pair: z.union([

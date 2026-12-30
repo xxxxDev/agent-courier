@@ -24,13 +24,14 @@ import {
   type Settled,
   type WireItem,
 } from "./outbox.ts";
-import { flowing, pairById, redeem } from "./pairing.ts";
+import { checkCode, flowing, pairById, redeem } from "./pairing.ts";
 import { pruneTimes } from "./rate.ts";
 import type { Pair, Refusal, State } from "./state.ts";
 import {
   DirectoryEntry,
   Envelope,
   Item,
+  PairCheckRequest,
   PairRequest,
   UnknownPair,
   V,
@@ -158,7 +159,7 @@ export function prune(s: State, now: number): void {
 /**
  * The answering side: one call from the caller, answered from this machine's state.
  * `bound` is the pairing named by the forced command of the key that called
- * (`courier exchange --pair <id>`): the key may make that pairing and exchange for it,
+ * (`courier exchange --pair <id>`): the key may check or make that pairing and exchange for it,
  * nothing else. Another paired machine that knows this pairing's ids cannot use it.
  */
 export function answer(
@@ -173,6 +174,13 @@ export function answer(
     if (s.invites[0]?.pairId !== bound)
       throw new ExchangeError("no open code for this key");
     return { v: V, pair: redeem(s, req.data.pair, now) };
+  }
+  if (body && typeof body === "object" && "pairCheck" in body) {
+    const req = PairCheckRequest.safeParse(body);
+    if (!req.success) throw new ExchangeError("bad pair check");
+    if (s.invites[0]?.pairId !== bound)
+      throw new ExchangeError("no open code for this key");
+    return { v: V, pairCheck: checkCode(s, req.data.pairCheck, now) };
   }
   const parsed = Envelope.safeParse(body);
   if (!parsed.success) throw new ExchangeError("bad envelope");
