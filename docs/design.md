@@ -94,11 +94,14 @@ The envelope (version 1):
 - **Receipts.** `acks` settles a message as `delivered`. `refused` without `retry` settles it
   as `refused`. With `retry`, it stays `queued` with the reason and goes again. A refusal
   carries a fixed code (`src/core/reasons.ts`): `not-open`, `bad-text`, `not-a-reply`,
-  `already-answered`, `not-yet`, `hourly`, `unread`, `loop`, `too-large`, `format`,
-  `wrong-pairing`, `not-on` or `too-old`. Only `not-on`, `not-yet`, `hourly`, `unread` and
-  `loop` come with `retry`; the others are for good. `not-yet` is a reply to a message from
-  before an update there that is not adopted yet (see
-  [Which agent sent a message](#which-agent-sent-a-message)).
+  `already-answered`, `not-yet`, `waits-behind`, `hourly`, `unread`, `loop`, `too-large`,
+  `format`, `wrong-pairing`, `not-on` or `too-old`. Only `not-on`, `not-yet`, `waits-behind`,
+  `hourly`, `unread` and `loop` come with `retry`; the others are for good. `not-yet` is a reply
+  to a message from before an update there that is not adopted yet (see
+  [Which agent sent a message](#which-agent-sent-a-message)). `waits-behind` is a later item
+  between the same two agents, in the same direction, that may not be taken before that reply.
+  An older sending machine does not know `waits-behind`: it shows a reason "not known here" and
+  tries again all the same.
 - **Pause.** A pairing paused at one end carries no new items: that end collects none and
   refuses the other's for now (`not-on`). Receipts and the state still go both ways as long
   as the calling machine's service runs, so an item that this end handed over before its pause
@@ -111,7 +114,8 @@ The envelope (version 1):
   repeat is acknowledged again and not delivered again.
 - **Checks on each item:** the strict item schema; at most 16 KB; the pairing id; the pairing
   enabled at this end; the time (at most 24 hours old, 5 minutes in the future); then the
-  receiving agent's allow list, the text, the reply target, the hourly, unread and loop limits.
+  receiving agent's allow list, the text, the reply target, the hourly, unread and loop limits,
+  and whether an earlier item between the same two agents waits (`waits-behind`).
 - **Batches.** At most 190 KB of items and 100 items in one envelope.
 - **Unknown pairing.** If the answering machine does not have the pairing (or the machine id
   does not match), it answers `{ "v": 1, "unknownPair": true }`. The caller then settles what
@@ -132,7 +136,13 @@ The envelope (version 1):
   they are tried again in the same round. Between one local agent and one remote agent the
   order stays: once one of theirs is deferred, is still out on its lease (its
   answer may have been lost), or does not fit this round, the later ones wait behind it. The
-  wire format does not change, so machines on the two versions still exchange.
+  receiving machine keeps to it as well: after a reply refused with `not-yet`, it takes no
+  later item between the same two agents from that envelope (`waits-behind`). The price is
+  that those wait too, up to their own 24 hours, and count toward the 10 waiting messages
+  of their agent. Once the reply is taken, refused for good, expired or otherwise no longer
+  sent, the next ones are taken on their own terms. A receiving machine on 2026.12.24 or
+  older does not wait: there a later message can arrive before the reply. The envelope does
+  not change, so machines on the two versions still exchange.
 - **Failure.** The forced command prints `{"error":"exchange failed"}` for every failure
   (including a request not complete within 20 seconds), normally writes no state, and the
   caller counts the call as failed. The one exception is a write that is in place but whose

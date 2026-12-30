@@ -110,7 +110,7 @@ export function checkSend(
   ).length;
   if (waiting >= WAITING_OUT)
     throw limit(
-      `${WAITING_OUT} of your messages still wait to be taken; the other machine may be unreachable. Do not queue more; tell the user`,
+      `${WAITING_OUT} of your messages still wait to be taken: the other machine may be unreachable, or not take them for now (peer_status shows the reason). Do not queue more; tell the user`,
     );
 }
 

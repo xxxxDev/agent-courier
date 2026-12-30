@@ -556,8 +556,16 @@ What this machine does with it:
   7 days after its outcome or beyond the latest 200 of that agent name: no reply link is kept
   for a message nobody adopted, so adopting later does not help) or `already-answered`.
 
-Of the refusal codes, only `not-yet`, `not-on`, `hourly`, `unread` and `loop` are for now (see
-[Design](design.md#exchange)).
+While such a reply waits, later messages from that agent to the same agent wait behind it
+(`waits-behind`), so that they do not arrive first. Each keeps its own 24 hours and can expire
+while it waits. To let them go on, adopt the message, or let the reply expire. Messages between
+other agents, and in the other direction, do not wait. The waiting ones still count toward the
+10 messages that an agent may have waiting: at 10, the agent there can send to nobody until you
+adopt or some expire, so do not let it write on to an agent that does not get its reply. If this
+machine runs 2026.12.24 or older, it does not hold them: they can arrive before the reply.
+
+Of the refusal codes, only `not-yet`, `waits-behind`, `not-on`, `hourly`, `unread` and `loop` are
+for now (see [Design](design.md#exchange)).
 
 If the pairing is revoked at one end, it depends on which. When the machine that answers the
 calls (machine B) no longer has it, the next call from machine A gets that answer: machine A

@@ -26,11 +26,17 @@ export type Delivery =
 export const unread = (s: State, a: Agent): number =>
   s.inbox.filter((m) => receivedBy(a, m) && !m.read).length;
 
+/**
+ * Takes one item, or says why not. `behind`: an earlier one between the same two agents
+ * waits (`not-yet`), so this one may not be taken before it: refused for now if nothing else
+ * refuses it.
+ */
 export function deliver(
   s: State,
   p: Pair,
   it: WireItem,
   now: number,
+  behind = false,
 ): Delivery {
   const a = s.agents.find((x) => x.name === it.to);
   if (!a || !allows(a, p.pairId, it.from))
@@ -103,6 +109,8 @@ export function deliver(
       code: "loop",
       retry: true,
     };
+  // Last, so that one refused for good is told so at once, whether or not it would wait.
+  if (behind) return { ok: false, code: "waits-behind", retry: true };
   const m: InMsg = {
     seq: s.nextSeq++,
     id: newId(),

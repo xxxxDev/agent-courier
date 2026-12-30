@@ -428,8 +428,12 @@ Then only its time is kept, without the text.
 
 When the receiving machine refuses for now (rate, unread, loop), the message stays `queued`
 with a `reason` and goes again later, after the messages that were not refused, so it does not
-hold them back. Messages from one agent to the same agent keep their order. After 24 hours it
-expires. One exchange carries at most 100 messages and 190 KB.
+hold them back. Messages from one agent to the same agent keep their order: while a reply waits
+for the other machine to adopt the message it answers (`not-yet`), the later ones from that
+agent to the same agent wait behind it (`waits-behind`), and each can expire at its own 24
+hours. Messages to and from others go on. But the waiting ones count toward the 10 that one
+agent may have waiting: with 10, that agent cannot send to anyone until some are taken or
+expire. After 24 hours a message expires. One exchange carries at most 100 messages and 190 KB.
 
 ## Errors
 

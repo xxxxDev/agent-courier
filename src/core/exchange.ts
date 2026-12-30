@@ -81,6 +81,11 @@ export function receive(
 
   const acks: string[] = [];
   const refused: Refusal[] = [];
+  // Sender and recipient of each reply refused with not-yet in this envelope. A sending
+  // machine puts the later ones between the same two agents behind it, in the same envelope
+  // or a later one (outbox.ts, collect): those wait too, so nothing here needs to outlast the
+  // envelope, and once the reply is no longer sent, the later ones go on by themselves.
+  const waiting = new Set<string>();
   for (const raw of env.items) {
     const rawId = (raw as { id?: unknown } | null)?.id;
     const id = typeof rawId === "string" && UUID.test(rawId) ? rawId : null;
@@ -115,11 +120,15 @@ export function receive(
       no("too-old");
       continue;
     }
-    const r = deliver(s, p, it, now);
+    const between = `${it.from}/${it.to}`;
+    const r = deliver(s, p, it, now, waiting.has(between));
     if (r.ok) {
       s.seen[key] = now;
       acks.push(id);
-    } else no(r.code, r.retry === true);
+    } else {
+      if (r.code === "not-yet") waiting.add(between);
+      no(r.code, r.retry === true);
+    }
   }
   p.lastContact = new Date(now).toISOString();
   p.lastError = null;

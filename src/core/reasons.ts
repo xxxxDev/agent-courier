@@ -9,6 +9,8 @@ export const REFUSAL_TEXT = {
   "already-answered": "already answered",
   "not-yet":
     "it answers a message from before an update there that is not taken back yet",
+  "waits-behind":
+    "an earlier message between the two agents is not taken there yet; this one waits behind it",
   hourly: "too many messages this hour",
   unread: "too many messages wait unread for that agent",
   loop: "the two agents have written back and forth too often without a person approving",
