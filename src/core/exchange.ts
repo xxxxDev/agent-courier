@@ -25,6 +25,7 @@ import {
   type WireItem,
 } from "./outbox.ts";
 import { flowing, pairById, redeem } from "./pairing.ts";
+import { pruneTimes } from "./rate.ts";
 import type { Pair, Refusal, State } from "./state.ts";
 import {
   DirectoryEntry,
@@ -129,7 +130,8 @@ export function receive(
 /**
  * Removes what is kept no longer: read messages 7 days after they arrived (unread ones stay
  * until read), settled sent messages 7 days after they were settled, beyond 200 of either
- * per agent, repeat ids after 7 days and idempotency keys after 24 hours. Runs with each
+ * per agent (their times stay for the hourly limit until an hour old), repeat ids after 7
+ * days and idempotency keys after 24 hours. Runs with each
  * exchange and, in the service, on its own, so it does not wait for an exchange.
  */
 export function prune(s: State, now: number): void {
@@ -140,6 +142,7 @@ export function prune(s: State, now: number): void {
     if (at < now - SEEN_MS) delete s.seen[k];
   pruneIn(s, now);
   pruneOut(s, now);
+  pruneTimes(s, now);
   pruneLedger(s, now);
 }
 

@@ -212,7 +212,9 @@ These are the limits of what agent-courier can do. Plan for them.
     minutes after its outcome (2 minutes more for one left in flight), a reply to it is taken
     once. The link remembers when a reply
     came; it does not keep the message longer;
-  - beyond 200 of either per agent, the oldest first, with the same exceptions.
+  - beyond 200 of either per agent, the oldest first, with the same exceptions. Of one removed
+    within an hour, the time stays until it is an hour old (with the pairing and the agent, not
+    the text), so that it still counts toward the hourly limit.
 
   The cleanup runs with each exchange and, while `courier serve` runs, at its start and every
   hour, also with no pairing left. It also marks as expired a message that has waited 24

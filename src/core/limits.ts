@@ -9,6 +9,7 @@ export const MAX_LINES = 200;
 export const MAX_BLANK_RUN = 2;
 /** Messages an hour from one agent to one agent of a paired machine, each direction. */
 export const HOURLY = 30;
+export const HOUR_MS = 3600_000;
 /** An agent's own messages that may wait to be taken at one time. */
 export const WAITING_OUT = 10;
 /** Messages that may wait unread in an agent's inbox. */

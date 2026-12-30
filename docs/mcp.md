@@ -422,6 +422,10 @@ agent-courier was updated ...`, with no `message_id` or status, whatever the tex
 | Questions that wait for you                 | 4 per agent                    | Each `courier serve` |
 | Request body                                | 128 KB                         | MCP endpoint         |
 
+The hourly limit counts each message from when it was queued (sending machine) or arrived
+(receiving machine) until it is one hour old, also when the cleanup removed it before that.
+Then only its time is kept, without the text.
+
 When the receiving machine refuses for now (rate, unread, loop), the message stays `queued`
 with a `reason` and goes again later, after the messages that were not refused, so it does not
 hold them back. Messages from one agent to the same agent keep their order. After 24 hours it

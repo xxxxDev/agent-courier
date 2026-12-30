@@ -8,6 +8,7 @@ import { conflict, denied, invalid, limit, notFound } from "./errors.ts";
 import { HOURLY, LOOP, REPLY_MS, WAITING_OUT } from "./limits.ts";
 import { expireOut } from "./outbox.ts";
 import { flowing, pairById } from "./pairing.ts";
+import { lastHour } from "./rate.ts";
 import { textProblem } from "./text.ts";
 import { loopReached, markApproved, turnKey } from "./turns.ts";
 import { newId } from "./ids.ts";
@@ -102,15 +103,7 @@ export function checkSend(
       `the pairing with ${t.pair.name} is not on at both ends now`,
     );
   expireOut(s, now);
-  const hour = now - 3600_000;
-  const sent = s.outbox.filter(
-    (m) =>
-      sentBy(a, m) &&
-      m.pairId === t.pair.pairId &&
-      m.to === t.remote &&
-      Date.parse(m.at) > hour,
-  ).length;
-  if (sent >= HOURLY)
+  if (lastHour(s, a, "out", t.pair.pairId, t.remote, now) >= HOURLY)
     throw limit(`at most ${HOURLY} messages an hour to one agent`);
   const waiting = s.outbox.filter(
     (m) => sentBy(a, m) && m.status === "queued",

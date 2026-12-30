@@ -12,6 +12,7 @@ import {
 import { allows } from "./allow.ts";
 import { receivedBy, sentBy } from "./agents.ts";
 import { newId } from "./ids.ts";
+import { keepTime, lastHour } from "./rate.ts";
 import type { RefusalCode } from "./reasons.ts";
 import { textProblem } from "./text.ts";
 import { adoptableOut, NOBODY } from "./migrate.ts";
@@ -88,15 +89,8 @@ export function deliver(
     replyTo = orig.id;
     answered = orig;
   }
-  const hour = now - 3600_000;
-  const lastHour = s.inbox.filter(
-    (m) =>
-      receivedBy(a, m) &&
-      m.pairId === p.pairId &&
-      m.from === it.from &&
-      Date.parse(m.at) > hour,
-  ).length;
-  if (lastHour >= HOURLY) return { ok: false, code: "hourly", retry: true };
+  if (lastHour(s, a, "in", p.pairId, it.from, now) >= HOURLY)
+    return { ok: false, code: "hourly", retry: true };
   if (unread(s, a) >= WAITING_IN)
     return {
       ok: false,
@@ -173,6 +167,7 @@ export function pruneIn(s: State, now: number): void {
       (Date.parse(m.at) < now - KEEP_MS || n >= KEEP_PER_AGENT)
     ) {
       carryPruned(s, { dir: "in", msg: m });
+      keepTime(s, { dir: "in", msg: m }, now);
       continue;
     }
     count.set(owner, n + 1);

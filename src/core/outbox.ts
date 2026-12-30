@@ -16,6 +16,7 @@ import {
 import { NOBODY } from "./migrate.ts";
 import { allows } from "./allow.ts";
 import { sentBy } from "./agents.ts";
+import { keepTime } from "./rate.ts";
 import { carryPruned } from "./turns.ts";
 import type { OutMsg, OutStatus, Refusal, State } from "./state.ts";
 
@@ -278,6 +279,7 @@ export function pruneOut(s: State, now: number): void {
     const old = Date.parse(m.resultAt ?? m.at) < now - KEEP_MS;
     if (m.status !== "queued" && (old || n >= KEEP_PER_AGENT)) {
       carryPruned(s, { dir: "out", msg: m });
+      keepTime(s, { dir: "out", msg: m }, now);
       keepReplyLink(s, m);
       continue;
     }

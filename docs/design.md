@@ -174,6 +174,13 @@ every hour; see [Security](security.md#conditions-of-the-design) for each kind o
 | `nextSeq`              | The next sequence number, shared by the inbox and the outbox                                                                                                                                                                                                 |
 | `replyLinks`           | For sent messages already removed that the other side may still answer: id, agent id, pairing, recipient, until when a reply is taken, whether one was                                                                                                       |
 
+An agent in `agents` can also have `recent`: for each peer and direction, when the messages
+that the cleanup removed within the last hour were queued or arrived. They still count toward
+the hourly limit, and go once they are an hour old. A new token keeps them; an agent made
+again under the same name has none. State of 2026.12.24 or older has no such field: what its
+cleanup had already removed cannot be counted after the update. Neither can a message from
+before an update that was removed before the user adopted it: it belonged to no agent.
+
 ### Which agent sent a message
 
 Each agent has a random `id`, made with it. Each sent message keeps the `id` of the agent that

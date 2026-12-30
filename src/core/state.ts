@@ -45,6 +45,12 @@ export interface Agent {
    */
   carried?: Record<string, number>;
   /**
+   * `in:` or `out:` and `<pairId>/<agent>` → when messages the cleanup removed within the last
+   * hour arrived or were queued here (ms): they still count toward the hourly limit (rate.ts).
+   * No text. Absent in older state.
+   */
+  recent?: Record<string, number[]>;
+  /**
    * `<pairId>/<agent>` → true: the next message to that agent needs a person, whatever the
    * count. Set when an update could not tie older messages that counted to any agent.
    */
