@@ -60,7 +60,7 @@ Claude Code、Codex CLI 和 Antigravity CLI（`agy`）都可以。各台機器�
   可以用 `courier auto-approve` 對單一 agent 關閉確認。
 - **不可信的信封。** 每則收到的訊息都包在 JSON 信封裡。
   信封帶有 `untrusted: true`，以及對方機器所稱的寄件者。
-- **不會重複。** 每次傳送都有 `idempotency_key`，重試的呼叫不會送兩次。
+- **不會重複。** 每次傳送都有 `idempotency_key`，24 小時內重試同一個呼叫只會送一次。
   投遞有回條和重試，收訊端會丟掉重複的訊息。
 
 ## 實際畫面

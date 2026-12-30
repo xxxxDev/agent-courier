@@ -61,7 +61,7 @@ How each client asks you before a send differs. Refer to [Requirements](#require
   for one agent with `courier auto-approve`.
 - **Untrusted envelope.** Each incoming message comes in a JSON envelope with
   `untrusted: true` and the sender, as the other machine names it.
-- **No repeats.** Each send has an `idempotency_key`, so a retried call never sends twice.
+- **No repeats.** Each send has an `idempotency_key`: a call retried within 24 hours sends once.
   Delivery has receipts and retries, and the receiving side drops repeated messages.
 
 ## What it looks like

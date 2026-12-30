@@ -379,9 +379,14 @@ already), or approve one send from a client that can ask.
 
 ## Idempotency
 
-- The server queues each `idempotency_key` one time per agent, for 24 hours. A call with the
-  same key and the same request gets the first result and its `message_id`. Nothing is sent
-  again, and you are not asked again.
+- The server queues each `idempotency_key` one time per agent, for less than 24 hours from
+  when the message was queued. In that time, a call with the same key and the same request
+  gets the first result and its `message_id`. Nothing is sent again, and you are not asked
+  again.
+- From 24 hours on, the key is forgotten: the same `peer_send` again can queue a new message.
+  That the time is over does not mean that the first message did not arrive. If you do not know
+  what became of it, check with the other side first. A message still takes only one reply,
+  whatever the key.
 - The same key with a different request is refused.
 - A declined or unanswered question does not use the key.
 - Keys belong to the agent, not to its name: an agent made again under the same name starts

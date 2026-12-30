@@ -115,7 +115,7 @@ const keyArg = z
   .string()
   .regex(IDEMPOTENCY_KEY)
   .describe(
-    "8 to 128 printable ASCII characters, unique per intended message. Reuse it only to retry the same message; a repeat is never sent twice.",
+    "8 to 128 printable ASCII characters, a new key for each intended message. Reuse it only for the same agent to retry the identical request within 24 hours of queuing: that gets the first result and sends nothing again. From 24 hours on the key is forgotten, and a retry of peer_send may send a new message (a message still takes only one reply). That the time is over does not mean the first one did not arrive: if the outcome is unknown, check with the other side before sending again.",
   );
 const messageIdArg = z
   .string()
